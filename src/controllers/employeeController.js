@@ -781,15 +781,22 @@ exports.updateSalarySetup = async (req, res, next) => {
     const otRate = Number(overtimeRate || 200);
 
     const totalSalary = bSalary + allw + h;
+    const workingDays = Math.max(1, Number(employee.salaryStructure?.monthlyWorkingDays || 30));
+    const workingHrs = Math.max(1, Number(employee.workingHours || 8));
+    const dailyRate = Math.round((totalSalary / workingDays) * 100) / 100;
+    const hourlyRate = Math.round((dailyRate / workingHrs) * 100) / 100;
 
     employee.salary = totalSalary;
     employee.salaryStructure = {
-      ...employee.salaryStructure,
+      ...(employee.salaryStructure?.toObject?.() || employee.salaryStructure || {}),
       basic: bSalary,
       allowances: allw,
       hra: h,
       bonus: bns,
       overtimeRate: otRate,
+      monthlyWorkingDays: workingDays,
+      dailyRate,
+      hourlyRate,
       effectiveDate: effectiveFrom ? new Date(effectiveFrom) : new Date(),
     };
 
@@ -802,6 +809,17 @@ exports.updateSalarySetup = async (req, res, next) => {
     if (io) {
       io.emit("employee_updated", { type: "SALARY_UPDATED", employee });
       io.emit("dashboard_updated", { type: "EMPLOYEE_SALARY_UPDATED" });
+    }
+    try {
+      const { broadcastEntityChange } = require("../utils/socketSync");
+      broadcastEntityChange(req, "salary", "update", {
+        employeeId: employee._id,
+        name: employee.name,
+        salary: employee.salary,
+        salaryStructure: employee.salaryStructure,
+      });
+    } catch {
+      // ignore if socketSync unavailable
     }
 
     res.status(200).json({

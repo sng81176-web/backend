@@ -833,6 +833,11 @@ exports.updateEmployeeSalaryStructure = async (req, res, next) => {
       salary: employee.salary,
       salaryStructure: employee.salaryStructure,
     });
+    const io = req.app?.get ? req.app.get('io') : null;
+    if (io) {
+      io.emit('employee_updated', { type: 'SALARY_UPDATED', employeeId: employee._id, salary: employee.salary });
+      io.emit('dashboard_updated', { type: 'EMPLOYEE_SALARY_UPDATED' });
+    }
 
     res.status(200).json({
       success: true,
@@ -911,6 +916,11 @@ exports.deleteEmployeeSalaryStructure = async (req, res, next) => {
     }
 
     broadcastEntityChange(req, 'salary', 'delete', { employeeId: employee._id });
+    const io = req.app?.get ? req.app.get('io') : null;
+    if (io) {
+      io.emit('employee_updated', { type: 'SALARY_RESET', employeeId: employee._id, salary: 0 });
+      io.emit('dashboard_updated', { type: 'EMPLOYEE_SALARY_UPDATED' });
+    }
 
     res.status(200).json({
       success: true,
