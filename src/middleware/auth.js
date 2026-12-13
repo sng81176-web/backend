@@ -208,6 +208,7 @@ const checkPermission = (moduleName, action = "view") => {
       offerLetters: ["offerLetters", "offer_letters"],
       projects: ["projects", "project"],
       project: ["project", "projects"],
+      tasks: ["tasks", "projects"],
       transactions: ["transactions", "transaction"],
       transaction: ["transaction", "transactions"],
       crm: [
