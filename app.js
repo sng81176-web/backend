@@ -15,17 +15,18 @@ const ALLOWED_ORIGINS = [
   "http://localhost:5001",
   "https://alteraadmin.vercel.app",
   "https://alteraadmin-git-main-altera2976-design.vercel.app",
+  ...(process.env.ADMIN_WEB_URL ? [process.env.ADMIN_WEB_URL.replace(/\/$/, "")] : []),
 ];
 
 const corsOptions = {
   origin: (origin, callback) => {
-    // Allow requests with no origin (mobile apps, curl, Postman)
+    // Allow requests with no origin (mobile apps, curl, Meta webhooks)
     if (!origin) return callback(null, true);
     if (ALLOWED_ORIGINS.includes(origin)) {
       callback(null, true);
     } else {
       console.warn(`⚠️ CORS blocked origin: ${origin}`);
-      callback(null, true); // Still allow — change to `callback(new Error('Not allowed by CORS'))` to block
+      callback(new Error("Not allowed by CORS"));
     }
   },
   credentials: true,

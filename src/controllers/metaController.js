@@ -120,12 +120,19 @@ exports.getMetaOAuthUrl = (req, res) => {
     });
   }
 
+  const jwtSecret =
+    process.env.JWT_SECRET ||
+    (process.env.NODE_ENV !== 'production' ? 'dev-only-meta-oauth-state-secret' : '');
+  if (!jwtSecret) {
+    return res.status(500).json({ success: false, message: 'Server JWT_SECRET is not configured.' });
+  }
+
   const stateToken = jwt.sign(
     {
       ownerUserId: String(req.user._id),
       ts: Date.now(),
     },
-    process.env.JWT_SECRET || 'meta-oauth-state-secret',
+    jwtSecret,
     { expiresIn: '15m' }
   );
 
@@ -181,7 +188,13 @@ exports.handleMetaOAuthCallback = async (req, res) => {
   }
 
   try {
-    const decoded = jwt.verify(state, process.env.JWT_SECRET || 'meta-oauth-state-secret');
+    const jwtSecret =
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV !== 'production' ? 'dev-only-meta-oauth-state-secret' : '');
+    if (!jwtSecret) {
+      return redirectWithStatus('error', 'Server JWT_SECRET is not configured.');
+    }
+    const decoded = jwt.verify(state, jwtSecret);
     const ownerUserId = decoded.ownerUserId;
 
     const appId = process.env.META_APP_ID;

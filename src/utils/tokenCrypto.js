@@ -4,7 +4,10 @@ function getEncryptionKey() {
   const secret =
     process.env.META_TOKEN_ENCRYPTION_KEY ||
     process.env.JWT_SECRET ||
-    'altera-meta-token-encryption-fallback-key';
+    (process.env.NODE_ENV !== 'production' ? 'dev-only-token-encryption-key' : '');
+  if (!secret) {
+    throw new Error('META_TOKEN_ENCRYPTION_KEY or JWT_SECRET must be set in production.');
+  }
   return crypto.createHash('sha256').update(String(secret)).digest();
 }
 

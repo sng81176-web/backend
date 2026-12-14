@@ -113,15 +113,16 @@ exports.getLeads = async (req, res, next) => {
       }
     }
     if (search) {
+      const safeSearch = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const searchOr = [
-        { name: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { leadNumber: { $regex: search, $options: 'i' } },
-        { location: { $regex: search, $options: 'i' } },
-        { remarks: { $regex: search, $options: 'i' } },
-        { campaignName: { $regex: search, $options: 'i' } },
-        { formName: { $regex: search, $options: 'i' } },
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { phone: { $regex: safeSearch, $options: 'i' } },
+        { email: { $regex: safeSearch, $options: 'i' } },
+        { leadNumber: { $regex: safeSearch, $options: 'i' } },
+        { location: { $regex: safeSearch, $options: 'i' } },
+        { remarks: { $regex: safeSearch, $options: 'i' } },
+        { campaignName: { $regex: safeSearch, $options: 'i' } },
+        { formName: { $regex: safeSearch, $options: 'i' } },
       ];
       if (filter.$or) {
         filter.$and = [{ $or: filter.$or }, { $or: searchOr }];
