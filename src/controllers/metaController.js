@@ -10,19 +10,19 @@ const getGraphVersion = () => process.env.META_GRAPH_API_VERSION || 'v20.0';
  * Meta Webhook Verification Challenge
  */
 exports.verifyMetaWebhook = (req, res) => {
-  const mode = req.query['hub.mode'];
-  const token = req.query['hub.verify_token'];
-  const challenge = req.query['hub.challenge'];
-  const expectedToken = process.env.META_VERIFY_TOKEN;
+  const mode = String(req.query['hub.mode'] ?? req.query.hub?.mode ?? '').trim();
+  const token = String(req.query['hub.verify_token'] ?? req.query.hub?.verify_token ?? '').trim();
+  const challenge = req.query['hub.challenge'] ?? req.query.hub?.challenge ?? '';
+  const expectedToken = String(process.env.META_VERIFY_TOKEN || '').trim();
 
   if (!expectedToken) {
     console.error('❌ [MetaWebhook] META_VERIFY_TOKEN is not set in environment.');
-    return res.status(500).send('Webhook verify token not configured');
+    return res.sendStatus(403);
   }
 
   if (mode === 'subscribe' && token === expectedToken) {
     console.log('✅ [MetaWebhook] Verification succeeded.');
-    return res.status(200).send(challenge);
+    return res.type('text/plain').status(200).send(String(challenge));
   }
 
   console.warn('⚠️ [MetaWebhook] Verification failed: invalid verify_token or mode.');
@@ -43,12 +43,12 @@ exports.handleMetaWebhook = async (req, res) => {
   }
 
   const body = req.body;
-  if (!body || body.object !== 'page') {
-    return res.status(200).send('IGNORED');
+  if (!body || !['page', 'instagram'].includes(body.object)) {
+    return res.type('text/plain').status(200).send('IGNORED');
   }
 
   // Acknowledge Meta immediately (<5s requirement) and process leadgen events asynchronously
-  res.status(200).send('EVENT_RECEIVED');
+  res.type('text/plain').status(200).send('EVENT_RECEIVED');
 
   const io = req.app.get('io');
   const entries = Array.isArray(body.entry) ? body.entry : [];
