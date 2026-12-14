@@ -14,8 +14,12 @@ router.get('/client-advances', authorize('ADMIN', 'SUPER_ADMIN'), transactionCon
 router.post('/client-advance', authorize('ADMIN', 'SUPER_ADMIN'), transactionController.createClientAdvance);
 router.post('/:id/partial-payment', authorize('ADMIN', 'SUPER_ADMIN'), transactionController.recordPartialPayment);
 
-// Summary & Export endpoints
+// Summary, Employee-wise Aggregation & Export endpoints
 router.get('/summary', checkPermission('transactions', 'view'), transactionController.getTransactionSummary);
+router.get('/employee-summary', checkPermission('transactions', 'view'), transactionController.getEmployeeWisePaymentSummary);
+router.get('/employee-summary/:employeeId', checkPermission('transactions', 'view'), transactionController.getEmployeePaymentDetails);
+router.get('/client-summary', checkPermission('transactions', 'view'), transactionController.getClientWisePaymentSummary);
+router.get('/client-summary/:clientKey', checkPermission('transactions', 'view'), transactionController.getClientPaymentDetails);
 router.get('/export', checkPermission('transactions', 'export'), transactionController.exportTransactions);
 
 // Specific transaction timeline & recovery settings

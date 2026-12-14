@@ -81,7 +81,14 @@ app.use((req, res, next) => {
   ) {
     return express.json({ limit: `${MAX_FILE_SIZE_MB}mb` })(req, res, next);
   }
-  return express.json({ limit: "10mb" })(req, res, next);
+  return express.json({
+    limit: "10mb",
+    verify: (req, res, buf) => {
+      if (req.originalUrl && req.originalUrl.startsWith("/api/webhooks/meta")) {
+        req.rawBody = buf;
+      }
+    },
+  })(req, res, next);
 });
 app.use(express.urlencoded({ extended: true, limit: `${MAX_FILE_SIZE_MB}mb` }));
 
@@ -124,6 +131,7 @@ app.use("/api/offerletter", require("./src/routes/offerLetterRoutes"));
 app.use("/api/settings", require("./src/routes/settingRoutes"));
 app.use("/api/app-config", require("./src/routes/appConfigRoutes"));
 app.use("/api/crm", require("./src/routes/crmRoutes"));
+app.use("/api/webhooks/meta", require("./src/routes/metaWebhookRoutes"));
 app.use("/api/finance", require("./src/routes/financeRoutes"));
 app.use("/api/transactions", require("./src/routes/transactionRoutes"));
 app.use("/api/execution", require("./src/routes/projectExecutionRoutes"));

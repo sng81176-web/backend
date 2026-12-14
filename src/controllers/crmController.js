@@ -90,40 +90,111 @@ function parseLeadBody(req) {
 
 exports.getLeads = async (req, res, next) => {
   try {
-    const { status, source, search, page, limit } = req.query;
+    const mongoose = require('mongoose');
+    const { status, source, search, assignedEmployee, startDate, endDate, campaignId, page, limit } = req.query;
     const filter = {};
     if (status && status !== 'All' && status !== 'ALL') filter.status = status;
     if (source && source !== 'All' && source !== 'ALL') filter.leadSource = source;
+    if (campaignId && campaignId !== 'All' && campaignId !== 'ALL') {
+      filter.$or = [{ campaignId }, { campaignName: campaignId }];
+    }
+    if (startDate || endDate) {
+      filter.createdAt = {};
+      if (startDate) filter.createdAt.$gte = new Date(startDate);
+      if (endDate) {
+        const end = new Date(endDate);
+        end.setHours(23, 59, 59, 999);
+        filter.createdAt.$lte = end;
+      }
+    }
+    if (assignedEmployee && assignedEmployee !== 'All' && assignedEmployee !== 'ALL') {
+      if (mongoose.Types.ObjectId.isValid(assignedEmployee)) {
+        filter.assignedEmployee = new mongoose.Types.ObjectId(assignedEmployee);
+      }
+    }
     if (search) {
-      filter.$or = [
+      const searchOr = [
         { name: { $regex: search, $options: 'i' } },
         { phone: { $regex: search, $options: 'i' } },
+        { email: { $regex: search, $options: 'i' } },
         { leadNumber: { $regex: search, $options: 'i' } },
         { location: { $regex: search, $options: 'i' } },
         { remarks: { $regex: search, $options: 'i' } },
+        { campaignName: { $regex: search, $options: 'i' } },
+        { formName: { $regex: search, $options: 'i' } },
       ];
+      if (filter.$or) {
+        filter.$and = [{ $or: filter.$or }, { $or: searchOr }];
+        delete filter.$or;
+      } else {
+        filter.$or = searchOr;
+      }
     }
 
     const totalFiltered = await Lead.countDocuments(filter);
-    let query = Lead.find(filter).sort({ createdAt: -1 });
-
+    const sortDir = req.query.sort === 'desc' ? -1 : 1;
     const pageNum = parseInt(page, 10);
     const limitNum = parseInt(limit, 10);
+
+    const pipeline = [
+      { $match: filter },
+      {
+        $addFields: {
+          isConvertedOrder: {
+            $cond: [{ $in: ['$status', ['Converted', 'CLIENT_CLOSED']] }, 1, 0],
+          },
+        },
+      },
+      { $sort: { isConvertedOrder: 1, leadNumber: sortDir, createdAt: sortDir } },
+    ];
     if (!isNaN(pageNum) && !isNaN(limitNum) && limitNum > 0) {
-      query = query.skip((Math.max(1, pageNum) - 1) * limitNum).limit(limitNum);
+      pipeline.push({ $skip: (Math.max(1, pageNum) - 1) * limitNum });
+      pipeline.push({ $limit: limitNum });
     }
+    pipeline.push({ $project: { isConvertedOrder: 0 } });
 
-    const leads = await query;
+    const leads = await Lead.aggregate(pipeline);
 
-    // Overall status counts (unfiltered by status so dashboard chips always reflect true totals)
+    // Overall status counts & deal values (unfiltered by status so stage tabs always reflect true totals)
     const statusAgg = await Lead.aggregate([
-      { $group: { _id: '$status', count: { $sum: 1 } } },
+      {
+        $group: {
+          _id: '$status',
+          count: { $sum: 1 },
+          totalValue: { $sum: { $ifNull: ['$budget', 0] } },
+        },
+      },
     ]);
     const countsMap = {};
+    const stageSummary = {};
     let totalAll = 0;
+    let totalValueAll = 0;
     for (const row of statusAgg) {
       countsMap[row._id] = row.count;
+      stageSummary[row._id] = {
+        count: row.count,
+        value: row.totalValue || 0,
+      };
       totalAll += row.count;
+      totalValueAll += row.totalValue || 0;
+    }
+
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+
+    const [sourceAgg, todayCount, assignedCount, campaignsAgg] = await Promise.all([
+      Lead.aggregate([{ $group: { _id: '$leadSource', count: { $sum: 1 } } }]),
+      Lead.countDocuments({ createdAt: { $gte: todayStart } }),
+      Lead.countDocuments({ assignedEmployee: { $ne: null } }),
+      Lead.aggregate([
+        { $match: { campaignName: { $nin: ['', null] } } },
+        { $group: { _id: '$campaignName', campaignId: { $first: '$campaignId' } } },
+        { $sort: { _id: 1 } },
+      ]),
+    ]);
+    const sourceMap = {};
+    for (const s of sourceAgg) {
+      if (s._id) sourceMap[s._id] = s.count;
     }
 
     res.status(200).json({
@@ -132,8 +203,17 @@ exports.getLeads = async (req, res, next) => {
       total: totalFiltered,
       page: !isNaN(pageNum) && pageNum > 0 ? pageNum : 1,
       totalPages: !isNaN(limitNum) && limitNum > 0 ? Math.max(1, Math.ceil(totalFiltered / limitNum)) : 1,
+      stageSummary,
+      totalValueAll,
+      campaigns: campaignsAgg.map((c) => ({ name: c._id, id: c.campaignId || c._id })),
       counts: {
         total: totalAll,
+        facebook: sourceMap.Facebook || 0,
+        instagram: sourceMap.Instagram || 0,
+        today: todayCount,
+        newLeads: (countsMap['New Lead'] || 0) + (countsMap.PENDING || 0),
+        assignedLeads: assignedCount,
+        convertedLeads: (countsMap.Converted || 0) + (countsMap.CLIENT_CLOSED || 0),
         CALL_DONE: countsMap.CALL_DONE || 0,
         FOLLOW_UP: countsMap.FOLLOW_UP || 0,
         CLIENT_CLOSED: (countsMap.CLIENT_CLOSED || 0) + (countsMap.Converted || 0),
@@ -181,8 +261,7 @@ exports.createLead = async (req, res, next) => {
       ? parsedBody.attachments.filter((a) => a && a.driveFileId)
       : [];
 
-    const count = await Lead.countDocuments();
-    const leadNumber = `LD-${String(count + 1).padStart(5, '0')}`;
+    const leadNumber = await Lead.getNextLeadNumber();
     const leadData = {
       ...parsedBody,
       name: String(name).trim(),

@@ -31,8 +31,72 @@ const LeadSchema = new mongoose.Schema(
     },
     leadSource: {
       type: String,
-      enum: ['Website', 'Instagram', 'Facebook', 'Referral', 'Walk-in', 'Google Ads', 'Architect / Broker', 'Mobile App', 'Other'],
+      enum: ['Website', 'Instagram', 'Facebook', 'WhatsApp', 'Manual', 'Referral', 'Walk-in', 'Google Ads', 'Architect / Broker', 'Mobile App', 'Other'],
       default: 'Website',
+    },
+    platform: {
+      type: String,
+      enum: ['facebook', 'instagram', 'whatsapp', 'website', 'manual', 'other'],
+      default: 'manual',
+      index: true,
+    },
+    metaLeadId: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true,
+    },
+    pageId: {
+      type: String,
+      trim: true,
+      default: '',
+      index: true,
+    },
+    pageName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    formId: {
+      type: String,
+      trim: true,
+      default: '',
+      index: true,
+    },
+    formName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    campaignId: {
+      type: String,
+      trim: true,
+      default: '',
+      index: true,
+    },
+    campaignName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    adId: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    adName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    socialAccountId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'SocialAccount',
+      index: true,
+    },
+    customFields: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
     },
     requirement: {
       type: String,
@@ -74,6 +138,7 @@ const LeadSchema = new mongoose.Schema(
         'Negotiation',
         'Approved',
         'Converted',
+        'Not Converted',
         'Lost',
         'CALL_DONE',
         'FOLLOW_UP',
@@ -142,11 +207,22 @@ const LeadSchema = new mongoose.Schema(
   }
 );
 
+// Compute next strictly sequential leadNumber (safe after deletions)
+LeadSchema.statics.getNextLeadNumber = async function () {
+  const lastLead = await this.findOne({ leadNumber: /^LD-\d+$/ })
+    .sort({ leadNumber: -1 })
+    .select('leadNumber')
+    .lean();
+  const lastNum = lastLead?.leadNumber
+    ? parseInt(lastLead.leadNumber.replace('LD-', ''), 10) || 0
+    : 0;
+  return `LD-${String(lastNum + 1).padStart(5, '0')}`;
+};
+
 // Auto-generate lead number
 LeadSchema.pre('validate', async function (next) {
   if (!this.leadNumber) {
-    const count = await mongoose.model('Lead').countDocuments();
-    this.leadNumber = `LD-${String(count + 1).padStart(5, '0')}`;
+    this.leadNumber = await mongoose.model('Lead').getNextLeadNumber();
   }
   next();
 });

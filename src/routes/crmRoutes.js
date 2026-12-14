@@ -1,10 +1,21 @@
 const express = require('express');
 const router = express.Router();
 const crmController = require('../controllers/crmController');
+const metaController = require('../controllers/metaController');
 const { protect, checkPermission } = require('../middleware/auth');
 const { handleUpload, uploadConfig } = require('../middleware/upload');
 
+// Public OAuth callback (verified via signed state JWT)
+router.get('/meta/oauth-callback', metaController.handleMetaOAuthCallback);
+
 router.use(protect);
+
+// Meta (Facebook & Instagram Lead Ads) Account Connection & Sync
+router.get('/meta/oauth-url', checkPermission('crm_leads', 'edit'), metaController.getMetaOAuthUrl);
+router.get('/meta/accounts', checkPermission('crm_leads', 'view'), metaController.getConnectedAccounts);
+router.patch('/meta/accounts/:id', checkPermission('crm_leads', 'edit'), metaController.updateConnectedAccount);
+router.post('/meta/accounts/:id/sync', checkPermission('crm_leads', 'edit'), metaController.syncPageLeads);
+router.delete('/meta/accounts/:id', checkPermission('crm_leads', 'edit'), metaController.disconnectAccount);
 
 // Leads (all attachments saved to Google Drive -> CRM Files)
 router.get('/leads', checkPermission('crm_leads', 'view'), crmController.getLeads);

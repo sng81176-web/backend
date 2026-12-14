@@ -61,6 +61,7 @@ function applyFiltersAndSearch(req, baseQuery) {
     startDate,
     endDate,
     transactionType,
+    direction,
     paymentMethod,
     status,
     employeeId,
@@ -120,7 +121,18 @@ function applyFiltersAndSearch(req, baseQuery) {
     };
   }
 
-  // Type & Method
+  // Direction (Paid vs Received) & Type & Method
+  if (direction === "PAID") {
+    query.transactionType = {
+      $in: ["Payment Sent", "Advance Payment", "Salary Payment", "Refund"],
+    };
+  } else if (direction === "RECEIVED") {
+    query.transactionType = {
+      $in: ["Payment Received", "Quotation Payment", "Invoice Payment"],
+    };
+  } else if (direction === "UNPAID") {
+    query.status = { $in: ["Pending", "Failed", "PENDING", "UNPAID"] };
+  }
   if (transactionType && transactionType !== "ALL") {
     query.transactionType = transactionType;
   }
@@ -205,10 +217,71 @@ exports.getTransactions = async (req, res, next) => {
       txQuery = txQuery.skip(skip).limit(limit);
     }
 
-    const [transactions, total] = await Promise.all([
+    const [transactions, total, empAgg, allCnt, paidCnt, unpaidCnt, receivedCnt] = await Promise.all([
       txQuery.lean(),
       Transaction.countDocuments(filterQuery),
+      req.query.employeeId && mongoose.Types.ObjectId.isValid(req.query.employeeId)
+        ? Transaction.aggregate([
+            { $match: filterQuery },
+            {
+              $group: {
+                _id: null,
+                count: { $sum: 1 },
+                totalAmount: { $sum: { $ifNull: ["$amount", 0] } },
+              },
+            },
+          ])
+        : Promise.resolve([]),
+      Transaction.countDocuments(scopeQuery),
+      Transaction.countDocuments({
+        ...scopeQuery,
+        transactionType: { $in: ["Payment Sent", "Advance Payment", "Salary Payment", "Refund"] },
+      }),
+      Transaction.countDocuments({
+        ...scopeQuery,
+        status: { $in: ["Pending", "Failed", "PENDING", "UNPAID"] },
+      }),
+      Transaction.countDocuments({
+        ...scopeQuery,
+        transactionType: { $in: ["Payment Received", "Quotation Payment", "Invoice Payment"] },
+      }),
     ]);
+
+    const employeeStats =
+      Array.isArray(empAgg) && empAgg.length > 0
+        ? { count: empAgg[0].count || 0, totalAmount: empAgg[0].totalAmount || 0 }
+        : req.query.employeeId
+          ? { count: 0, totalAmount: 0 }
+          : null;
+
+    // Per-employee cumulative totals across all matching transactions (for table Total Amount column)
+    const pageEmpIds = Array.from(
+      new Set(
+        transactions
+          .map((t) => (t.employeeId && t.employeeId._id ? String(t.employeeId._id) : t.employeeId ? String(t.employeeId) : null))
+          .filter((id) => id && mongoose.Types.ObjectId.isValid(id))
+      )
+    ).map((id) => new mongoose.Types.ObjectId(id));
+
+    const employeeTotals = {};
+    if (pageEmpIds.length > 0) {
+      const empTotalRows = await Transaction.aggregate([
+        { $match: { ...scopeQuery, employeeId: { $in: pageEmpIds } } },
+        {
+          $group: {
+            _id: "$employeeId",
+            totalAmount: { $sum: { $ifNull: ["$amount", 0] } },
+            count: { $sum: 1 },
+          },
+        },
+      ]);
+      for (const row of empTotalRows) {
+        employeeTotals[String(row._id)] = {
+          totalAmount: row.totalAmount || 0,
+          count: row.count || 0,
+        };
+      }
+    }
 
     res.status(200).json({
       success: true,
@@ -216,6 +289,14 @@ exports.getTransactions = async (req, res, next) => {
       total,
       page: fetchAll ? 1 : page,
       pages: fetchAll ? 1 : Math.ceil(total / limit),
+      employeeStats,
+      employeeTotals,
+      directionCounts: {
+        all: allCnt,
+        paid: paidCnt,
+        unpaid: unpaidCnt,
+        received: receivedCnt,
+      },
       data: transactions,
     });
   } catch (error) {
@@ -231,11 +312,149 @@ exports.getTransactionSummary = async (req, res, next) => {
     const scopeQuery = buildScopeQuery(req);
     const filterQuery = applyFiltersAndSearch(req, scopeQuery);
 
-    const summary = await calculateTransactionTotals(filterQuery);
+    const [baseSummary, kpiAgg] = await Promise.all([
+      calculateTransactionTotals(filterQuery),
+      Transaction.aggregate([
+        { $match: filterQuery },
+        {
+          $group: {
+            _id: null,
+            totalTransactions: { $sum: 1 },
+            grossReceived: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $in: ["$status", ["Completed", "PAID", "Partially Paid"]] },
+                      { $in: ["$transactionType", ["Payment Received", "Quotation Payment", "Invoice Payment"]] },
+                    ],
+                  },
+                  { $ifNull: ["$amount", 0] },
+                  0,
+                ],
+              },
+            },
+            totalAdvancePayments: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                      { $eq: ["$transactionType", "Advance Payment"] },
+                    ],
+                  },
+                  { $ifNull: ["$amount", 0] },
+                  0,
+                ],
+              },
+            },
+            recoverableAmount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                      { $eq: ["$transactionType", "Advance Payment"] },
+                      { $eq: ["$advanceRecoveryType", "RECOVERABLE"] },
+                    ],
+                  },
+                  { $ifNull: ["$amount", 0] },
+                  0,
+                ],
+              },
+            },
+            outstandingRecoverable: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                      { $eq: ["$transactionType", "Advance Payment"] },
+                      { $eq: ["$advanceRecoveryType", "RECOVERABLE"] },
+                      { $ne: ["$recoveryStatus", "RECOVERED"] },
+                    ],
+                  },
+                  {
+                    $max: [
+                      0,
+                      {
+                        $subtract: [
+                          { $ifNull: ["$amount", 0] },
+                          { $ifNull: ["$recoveredAmount", 0] },
+                        ],
+                      },
+                    ],
+                  },
+                  0,
+                ],
+              },
+            },
+            nonRecoverableAmount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                      { $eq: ["$transactionType", "Advance Payment"] },
+                      { $eq: ["$advanceRecoveryType", "NON_RECOVERABLE"] },
+                    ],
+                  },
+                  { $ifNull: ["$amount", 0] },
+                  0,
+                ],
+              },
+            },
+            totalRefunds: {
+              $sum: {
+                $cond: [
+                  {
+                    $or: [
+                      { $eq: ["$status", "Refunded"] },
+                      {
+                        $and: [
+                          { $eq: ["$transactionType", "Refund"] },
+                          { $in: ["$status", ["Completed", "Refunded"]] },
+                        ],
+                      },
+                    ],
+                  },
+                  { $ifNull: ["$amount", 0] },
+                  0,
+                ],
+              },
+            },
+            pendingPayments: {
+              $sum: {
+                $cond: [
+                  { $in: ["$status", ["Pending", "PENDING", "UNPAID", "Partially Paid"]] },
+                  { $ifNull: ["$amount", 0] },
+                  0,
+                ],
+              },
+            },
+          },
+        },
+      ]),
+    ]);
+
+    const kpi = kpiAgg[0] || {};
+    const totalRefunds = kpi.totalRefunds ?? baseSummary?.refundedAmount ?? 0;
+    const netReceived = Math.max(0, (kpi.grossReceived || 0) - totalRefunds);
 
     res.status(200).json({
       success: true,
-      summary,
+      summary: {
+        ...baseSummary,
+        totalTransactions: kpi.totalTransactions ?? baseSummary?.totalCount ?? 0,
+        totalAmountReceived: netReceived,
+        grossAmountReceived: kpi.grossReceived || 0,
+        totalAdvancePayments: kpi.totalAdvancePayments || 0,
+        recoverableAmount: kpi.recoverableAmount || 0,
+        outstandingRecoverable: kpi.outstandingRecoverable || 0,
+        nonRecoverableAmount: kpi.nonRecoverableAmount || 0,
+        totalRefunds,
+        pendingPayments: kpi.pendingPayments ?? baseSummary?.pendingAmount ?? 0,
+      },
     });
   } catch (error) {
     next(error);
@@ -1533,6 +1752,587 @@ exports.recordPartialPayment = async (req, res, next) => {
       success: true,
       message: `Partial payment of ₹${addAmount} added.`,
       data: tx,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/transactions/employee-summary
+ * Employee-wise payment aggregation using MongoDB pipeline
+ */
+exports.getEmployeeWisePaymentSummary = async (req, res, next) => {
+  try {
+    const scopeQuery = buildScopeQuery(req);
+    const filterQuery = applyFiltersAndSearch(req, scopeQuery);
+
+    const rows = await Transaction.aggregate([
+      {
+        $match: {
+          ...filterQuery,
+          $or: [
+            { employeeId: { $ne: null } },
+            { adminId: { $ne: null } },
+            { userId: { $ne: null } },
+          ],
+        },
+      },
+      {
+        $addFields: {
+          effectiveEmployeeId: {
+            $ifNull: ["$employeeId", { $ifNull: ["$adminId", "$userId"] }],
+          },
+        },
+      },
+      {
+        $group: {
+          _id: "$effectiveEmployeeId",
+          totalTransactions: { $sum: 1 },
+          totalPaymentAmount: {
+            $sum: {
+              $cond: [
+                { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          totalAdvancePayments: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                    { $eq: ["$transactionType", "Advance Payment"] },
+                  ],
+                },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          salaryPaid: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                    { $eq: ["$transactionType", "Salary Payment"] },
+                  ],
+                },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          totalPaymentReceived: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $in: ["$status", ["Completed", "PAID", "Partially Paid"]] },
+                    { $in: ["$transactionType", ["Payment Received", "Quotation Payment", "Invoice Payment"]] },
+                  ],
+                },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          recoverableAmount: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                    { $eq: ["$transactionType", "Advance Payment"] },
+                    { $eq: ["$advanceRecoveryType", "RECOVERABLE"] },
+                  ],
+                },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          nonRecoverableAmount: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                    { $eq: ["$transactionType", "Advance Payment"] },
+                    { $eq: ["$advanceRecoveryType", "NON_RECOVERABLE"] },
+                  ],
+                },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          outstandingAmount: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                    { $eq: ["$transactionType", "Advance Payment"] },
+                    { $eq: ["$advanceRecoveryType", "RECOVERABLE"] },
+                    { $ne: ["$recoveryStatus", "RECOVERED"] },
+                  ],
+                },
+                {
+                  $max: [
+                    0,
+                    {
+                      $subtract: [
+                        { $ifNull: ["$amount", 0] },
+                        { $ifNull: ["$recoveredAmount", 0] },
+                      ],
+                    },
+                  ],
+                },
+                0,
+              ],
+            },
+          },
+          refundAmount: {
+            $sum: {
+              $cond: [
+                {
+                  $or: [
+                    { $eq: ["$status", "Refunded"] },
+                    {
+                      $and: [
+                        { $eq: ["$transactionType", "Refund"] },
+                        { $in: ["$status", ["Completed", "Refunded"]] },
+                      ],
+                    },
+                  ],
+                },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          lastTransactionDate: { $max: "$transactionDate" },
+        },
+      },
+      {
+        $lookup: {
+          from: "users",
+          localField: "_id",
+          foreignField: "_id",
+          as: "employee",
+        },
+      },
+      { $unwind: { path: "$employee", preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          _id: 1,
+          employeeId: "$_id",
+          employeeCode: { $ifNull: ["$employee.employeeId", ""] },
+          employeeName: { $ifNull: ["$employee.name", "Employee"] },
+          department: { $ifNull: ["$employee.department", ""] },
+          designation: { $ifNull: ["$employee.designation", ""] },
+          phone: { $ifNull: ["$employee.phone", ""] },
+          email: { $ifNull: ["$employee.email", ""] },
+          totalTransactions: 1,
+          totalPaymentAmount: 1,
+          salaryPaid: 1,
+          totalAdvancePayments: 1,
+          totalPaymentReceived: 1,
+          recoverableAmount: 1,
+          nonRecoverableAmount: 1,
+          outstandingAmount: 1,
+          refundAmount: 1,
+          lastTransactionDate: 1,
+        },
+      },
+      { $sort: { totalPaymentAmount: -1, totalTransactions: -1 } },
+    ]);
+
+    res.status(200).json({
+      success: true,
+      count: rows.length,
+      data: rows,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/transactions/employee-summary/:employeeId
+ * Detailed payment profile, customer-wise breakdown, refunds, and date-wise history for an employee
+ */
+exports.getEmployeePaymentDetails = async (req, res, next) => {
+  try {
+    const { employeeId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(employeeId)) {
+      return res.status(400).json({ success: false, message: "Invalid Employee ID." });
+    }
+
+    const scopeQuery = buildScopeQuery(req);
+    const empObjId = new mongoose.Types.ObjectId(employeeId);
+    const baseFilter = applyFiltersAndSearch(req, {
+      ...scopeQuery,
+      $or: [
+        { employeeId: empObjId },
+        { adminId: empObjId },
+        { userId: empObjId },
+      ],
+    });
+
+    const [employee, transactions, customerBreakdown] = await Promise.all([
+      User.findById(employeeId)
+        .select("name email phone employeeId department designation role status")
+        .lean(),
+      Transaction.find(baseFilter)
+        .populate("customerId", "name company phone")
+        .populate("quotationId", "quotationNumber")
+        .populate("invoiceId", "invoiceNumber")
+        .sort({ transactionDate: -1, createdAt: -1 })
+        .lean(),
+      Transaction.aggregate([
+        {
+          $match: {
+            ...baseFilter,
+            $or: [{ customerId: { $ne: null } }, { customerName: { $nin: ["", null] } }],
+          },
+        },
+        {
+          $group: {
+            _id: {
+              $ifNull: ["$customerName", "Walk-in / Client"],
+            },
+            totalAmount: {
+              $sum: {
+                $cond: [
+                  { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                  { $ifNull: ["$amount", 0] },
+                  0,
+                ],
+              },
+            },
+            count: { $sum: 1 },
+            lastDate: { $max: "$transactionDate" },
+          },
+        },
+        { $sort: { totalAmount: -1 } },
+      ]),
+    ]);
+
+    const summary = {
+      totalTransactions: transactions.length,
+      totalPaymentAmount: 0,
+      salaryPaid: 0,
+      totalAdvancePayments: 0,
+      totalPaymentReceived: 0,
+      recoverableAmount: 0,
+      nonRecoverableAmount: 0,
+      outstandingAmount: 0,
+      refundAmount: 0,
+    };
+    const refundHistory = [];
+
+    for (const tx of transactions) {
+      const amt = Number(tx.amount || 0);
+      const isFailed = ["Failed", "Cancelled"].includes(tx.status);
+      if (!isFailed) {
+        summary.totalPaymentAmount += amt;
+        if (tx.transactionType === "Salary Payment") {
+          summary.salaryPaid += amt;
+        }
+        if (tx.transactionType === "Advance Payment") {
+          summary.totalAdvancePayments += amt;
+          if (tx.advanceRecoveryType === "RECOVERABLE") {
+            summary.recoverableAmount += amt;
+            if (tx.recoveryStatus !== "RECOVERED") {
+              summary.outstandingAmount += Math.max(0, amt - Number(tx.recoveredAmount || 0));
+            }
+          } else {
+            summary.nonRecoverableAmount += amt;
+          }
+        }
+        if (
+          ["Completed", "PAID", "Partially Paid"].includes(tx.status) &&
+          ["Payment Received", "Quotation Payment", "Invoice Payment"].includes(tx.transactionType)
+        ) {
+          summary.totalPaymentReceived += amt;
+        }
+      }
+      if (tx.status === "Refunded" || tx.transactionType === "Refund") {
+        summary.refundAmount += amt;
+        refundHistory.push(tx);
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      employee: employee || { _id: employeeId, name: "Employee" },
+      summary,
+      customerBreakdown: customerBreakdown.map((c) => ({
+        customerName: c._id,
+        totalAmount: c.totalAmount || 0,
+        count: c.count || 0,
+        lastDate: c.lastDate,
+      })),
+      refundHistory,
+      transactions,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/transactions/client-summary
+ * Client-wise payment aggregation using MongoDB pipeline
+ */
+exports.getClientWisePaymentSummary = async (req, res, next) => {
+  try {
+    const scopeQuery = buildScopeQuery(req);
+    const filterQuery = applyFiltersAndSearch(req, scopeQuery);
+
+    const rows = await Transaction.aggregate([
+      {
+        $match: {
+          ...filterQuery,
+          $or: [
+            { customerId: { $ne: null } },
+            { customerName: { $nin: ["", null] } },
+          ],
+        },
+      },
+      {
+        $addFields: {
+          effectiveClientKey: {
+            $ifNull: [
+              { $toString: "$customerId" },
+              { $trim: { input: { $ifNull: ["$customerName", "Client"] } } },
+            ],
+          },
+        },
+      },
+      {
+        $group: {
+          _id: "$effectiveClientKey",
+          customerId: { $first: "$customerId" },
+          rawCustomerName: { $first: "$customerName" },
+          mobileNumber: { $first: "$mobileNumber" },
+          totalTransactions: { $sum: 1 },
+          totalAmount: {
+            $sum: {
+              $cond: [
+                { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          totalReceived: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $in: ["$status", ["Completed", "PAID", "Partially Paid", "completed", "paid"]] },
+                    {
+                      $in: [
+                        "$transactionType",
+                        ["Payment Received", "Quotation Payment", "Invoice Payment", "Advance Payment"],
+                      ],
+                    },
+                  ],
+                },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          totalAdvances: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $not: [{ $in: ["$status", ["Failed", "Cancelled"]] }] },
+                    { $eq: ["$transactionType", "Advance Payment"] },
+                  ],
+                },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          pendingAmount: {
+            $sum: {
+              $cond: [
+                { $in: ["$status", ["Pending", "PENDING", "Partially Paid", "PARTIALLY_PAID"]] },
+                {
+                  $cond: [
+                    { $gt: [{ $ifNull: ["$remainingBalance", 0] }, 0] },
+                    { $ifNull: ["$remainingBalance", 0] },
+                    { $ifNull: ["$amount", 0] },
+                  ],
+                },
+                0,
+              ],
+            },
+          },
+          refundAmount: {
+            $sum: {
+              $cond: [
+                {
+                  $or: [
+                    { $eq: ["$status", "Refunded"] },
+                    {
+                      $and: [
+                        { $eq: ["$transactionType", "Refund"] },
+                        { $in: ["$status", ["Completed", "Refunded"]] },
+                      ],
+                    },
+                  ],
+                },
+                { $ifNull: ["$amount", 0] },
+                0,
+              ],
+            },
+          },
+          lastTransactionDate: { $max: "$transactionDate" },
+        },
+      },
+      {
+        $lookup: {
+          from: "clients",
+          localField: "customerId",
+          foreignField: "_id",
+          as: "clientDoc",
+        },
+      },
+      { $unwind: { path: "$clientDoc", preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          _id: 1,
+          clientKey: "$_id",
+          customerId: "$customerId",
+          clientName: { $ifNull: ["$clientDoc.name", { $ifNull: ["$rawCustomerName", "Client"] }] },
+          company: { $ifNull: ["$clientDoc.company", ""] },
+          phone: { $ifNull: ["$clientDoc.phone", { $ifNull: ["$mobileNumber", ""] }] },
+          email: { $ifNull: ["$clientDoc.email", ""] },
+          totalTransactions: 1,
+          totalAmount: 1,
+          totalReceived: 1,
+          totalAdvances: 1,
+          pendingAmount: 1,
+          refundAmount: 1,
+          lastTransactionDate: 1,
+        },
+      },
+      { $sort: { totalAmount: -1, totalTransactions: -1 } },
+    ]);
+
+    res.status(200).json({
+      success: true,
+      count: rows.length,
+      data: rows,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/transactions/client-summary/:clientKey
+ * Detailed payment profile, employee-wise breakdown, refunds, and date-wise history for a client
+ */
+exports.getClientPaymentDetails = async (req, res, next) => {
+  try {
+    const rawKey = decodeURIComponent(req.params.clientKey || "").trim();
+    if (!rawKey) {
+      return res.status(400).json({ success: false, message: "Invalid Client identifier." });
+    }
+
+    const isObjectId = mongoose.Types.ObjectId.isValid(rawKey);
+    const scopeQuery = buildScopeQuery(req);
+    const clientMatch = isObjectId
+      ? { customerId: new mongoose.Types.ObjectId(rawKey) }
+      : { customerName: rawKey };
+
+    const baseFilter = applyFiltersAndSearch(req, {
+      ...scopeQuery,
+      ...clientMatch,
+    });
+
+    const Client = require("../models/Client");
+    const [clientDoc, transactions] = await Promise.all([
+      isObjectId ? Client.findById(rawKey).select("name company phone email city").lean() : Promise.resolve(null),
+      Transaction.find(baseFilter)
+        .populate("employeeId", "name employeeId")
+        .populate("adminId", "name")
+        .populate("projectId", "name")
+        .sort({ transactionDate: -1, createdAt: -1 })
+        .lean(),
+    ]);
+
+    const summary = {
+      totalTransactions: transactions.length,
+      totalAmount: 0,
+      totalReceived: 0,
+      totalAdvances: 0,
+      pendingAmount: 0,
+      refundAmount: 0,
+    };
+    const employeeMap = new Map();
+    const refundHistory = [];
+
+    for (const tx of transactions) {
+      const amt = Number(tx.amount || 0);
+      const isFailed = ["Failed", "Cancelled"].includes(tx.status);
+      if (!isFailed) {
+        summary.totalAmount += amt;
+        if (tx.transactionType === "Advance Payment") {
+          summary.totalAdvances += amt;
+        }
+        if (
+          ["Completed", "PAID", "Partially Paid", "completed", "paid"].includes(tx.status) &&
+          ["Payment Received", "Quotation Payment", "Invoice Payment", "Advance Payment"].includes(tx.transactionType)
+        ) {
+          summary.totalReceived += amt;
+        }
+        if (["Pending", "PENDING", "Partially Paid", "PARTIALLY_PAID"].includes(tx.status)) {
+          summary.pendingAmount += Number(tx.remainingBalance || 0) > 0 ? Number(tx.remainingBalance) : amt;
+        }
+      }
+      if (tx.status === "Refunded" || tx.transactionType === "Refund") {
+        summary.refundAmount += amt;
+        refundHistory.push(tx);
+      }
+
+      const empName =
+        tx.employeeName ||
+        (typeof tx.employeeId === "object" ? tx.employeeId?.name : "") ||
+        tx.adminName ||
+        (typeof tx.adminId === "object" ? tx.adminId?.name : "") ||
+        "Admin / Direct";
+      if (!employeeMap.has(empName)) {
+        employeeMap.set(empName, { employeeName: empName, count: 0, totalAmount: 0 });
+      }
+      const eRow = employeeMap.get(empName);
+      eRow.count += 1;
+      if (!isFailed) eRow.totalAmount += amt;
+    }
+
+    res.status(200).json({
+      success: true,
+      client: clientDoc || {
+        _id: isObjectId ? rawKey : null,
+        name: transactions[0]?.customerName || rawKey,
+        phone: transactions[0]?.mobileNumber || "",
+      },
+      summary,
+      employeeBreakdown: Array.from(employeeMap.values()).sort((a, b) => b.totalAmount - a.totalAmount),
+      refundHistory,
+      transactions,
     });
   } catch (error) {
     next(error);
