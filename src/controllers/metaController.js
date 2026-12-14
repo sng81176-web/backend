@@ -100,12 +100,23 @@ exports.handleMetaWebhook = async (req, res) => {
  * Generate Meta OAuth URL for connecting Facebook Pages & Instagram Business accounts
  */
 exports.getMetaOAuthUrl = (req, res) => {
-  const appId = process.env.META_APP_ID;
-  const redirectUri = process.env.META_REDIRECT_URI;
-  if (!appId || !redirectUri) {
+  const appId = String(process.env.META_APP_ID || '').trim();
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+  const host = req.get('host');
+  const redirectUri =
+    String(process.env.META_REDIRECT_URI || '').trim() ||
+    (host ? `${proto}://${host}/api/crm/meta/oauth-callback` : '');
+
+  if (!appId) {
     return res.status(400).json({
       success: false,
-      message: 'META_APP_ID and META_REDIRECT_URI must be configured in backend environment.',
+      message: 'META_APP_ID is missing in Render Environment Variables.',
+    });
+  }
+  if (!redirectUri) {
+    return res.status(400).json({
+      success: false,
+      message: 'META_REDIRECT_URI could not be resolved.',
     });
   }
 
