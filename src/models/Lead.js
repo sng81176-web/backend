@@ -105,7 +105,7 @@ const LeadSchema = new mongoose.Schema(
     },
     propertyType: {
       type: String,
-      enum: ['1BHK', '2BHK', '3BHK', '4BHK+', 'Villa / Bungalow', 'Office', 'Retail / Commercial', 'Other'],
+      enum: ['1BHK', '2BHK', '3BHK', '4BHK+', 'Villa / Bungalow', 'Penthouse', 'Office', 'Retail / Commercial', 'Other'],
       default: '3BHK',
     },
     budget: {
