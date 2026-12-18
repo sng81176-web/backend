@@ -38,28 +38,12 @@ exports.getDashboardStats = async (req, res, next) => {
       ) {
         return res.status(200).json(adminDashboardCache);
       }
-      const [
-        totalEmployees,
-        activeEmployees,
-        projectStats,
-        totalClients,
-        quotationStats,
-        todayAttendanceStats,
-        pendingLeaves,
-        leadStats,
-        taskStats,
-        pendingOfferLetters,
-        recentLeadsList,
-        upcomingTasksList,
-        activeBikeSessionsList,
-        recentBikeHistoryList,
-        payrollStats,
-        invoiceStats,
-        expenseStats,
-        bikeDistStats,
-        recentAudit,
-      ] = await Promise.all([
-        User.countDocuments({ role: { $ne: 'SUPER_ADMIN' }, isDeleted: { $ne: true }, status: 'ACTIVE' }),
+      const sixMonthsAgo = new Date();
+      sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
+      sixMonthsAgo.setDate(1);
+      sixMonthsAgo.setHours(0, 0, 0, 0);
+
+      const settled = await Promise.allSettled([
         User.countDocuments({ role: { $ne: 'SUPER_ADMIN' }, isDeleted: { $ne: true }, status: 'ACTIVE' }),
 
         // 1. Project status breakdown in 1 query
@@ -157,7 +141,46 @@ exports.getDashboardStats = async (req, res, next) => {
         ]),
 
         AuditLog.find().sort({ createdAt: -1 }).limit(8).lean(),
+
+        // 10. 6-month project revenue trend aggregation (in parallel, no raw doc fetch)
+        Project.aggregate([
+          { $match: { createdAt: { $gte: sixMonthsAgo } } },
+          {
+            $group: {
+              _id: { year: { $year: '$createdAt' }, month: { $month: '$createdAt' } },
+              total: { $sum: { $ifNull: ['$value', 0] } },
+            },
+          },
+        ]),
       ]);
+
+      const pick = (idx, fallback) => {
+        const resItem = settled[idx];
+        if (resItem?.status === 'fulfilled') return resItem.value;
+        console.warn(`[DashboardStats] Query #${idx} failed:`, resItem?.reason?.message || resItem?.reason);
+        return fallback;
+      };
+
+      const totalEmployees = pick(0, 0);
+      const activeEmployees = totalEmployees;
+      const projectStats = pick(1, []);
+      const totalClients = pick(2, 0);
+      const quotationStats = pick(3, []);
+      const todayAttendanceStats = pick(4, []);
+      const pendingLeaves = pick(5, 0);
+      const leadStats = pick(6, []);
+      const taskStats = pick(7, []);
+      const pendingOfferLetters = pick(8, 0);
+      const recentLeadsList = pick(9, []);
+      const upcomingTasksList = pick(10, []);
+      const activeBikeSessionsList = pick(11, []);
+      const recentBikeHistoryList = pick(12, []);
+      const payrollStats = pick(13, []);
+      const invoiceStats = pick(14, []);
+      const expenseStats = pick(15, []);
+      const bikeDistStats = pick(16, []);
+      const recentAudit = pick(17, []);
+      const projectRevenueAgg = pick(18, []);
 
       // Process Project Counts
       let inProgressProjects = 0;
@@ -269,17 +292,11 @@ exports.getDashboardStats = async (req, res, next) => {
         });
       }
 
-      const sixMonthsAgo = new Date();
-      sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
-      sixMonthsAgo.setDate(1);
-
-      const recentProjects = await Project.find({ createdAt: { $gte: sixMonthsAgo } }).select('value createdAt').lean();
-      recentProjects.forEach((p) => {
-        const d = new Date(p.createdAt);
-        const mIdx = d.getMonth();
-        const y = d.getFullYear();
+      (projectRevenueAgg || []).forEach((row) => {
+        const mIdx = (row._id?.month || 1) - 1;
+        const y = row._id?.year;
         const target = revenueData.find((r) => r.monthIndex === mIdx && r.year === y);
-        if (target) target.total += p.value || 0;
+        if (target) target.total += row.total || 0;
       });
 
       const recentActivities = (recentAudit || []).map((log) => ({

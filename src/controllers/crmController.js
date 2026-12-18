@@ -156,7 +156,6 @@ exports.getLeads = async (req, res, next) => {
       }
     }
 
-    const totalFiltered = await Lead.countDocuments(filter);
     const sortDir = req.query.sort === "desc" ? -1 : 1;
     const pageNum = parseInt(page, 10);
     const limitNum = parseInt(limit, 10);
@@ -180,18 +179,48 @@ exports.getLeads = async (req, res, next) => {
     }
     pipeline.push({ $project: { isConvertedOrder: 0 } });
 
-    const leads = await Lead.aggregate(pipeline);
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
 
-    // Overall status counts & deal values (unfiltered by status so stage tabs always reflect true totals)
-    const statusAgg = await Lead.aggregate([
-      {
-        $group: {
-          _id: "$status",
-          count: { $sum: 1 },
-          totalValue: { $sum: { $ifNull: ["$budget", 0] } },
+    // Execute all 7 independent lead queries concurrently
+    const [
+      totalFiltered,
+      leads,
+      statusAgg,
+      sourceAgg,
+      todayCount,
+      assignedCount,
+      campaignsAgg,
+    ] = await Promise.all([
+      Lead.countDocuments(filter),
+      Lead.aggregate(pipeline),
+      // Overall status counts & deal values (unfiltered by status so stage tabs always reflect true totals)
+      Lead.aggregate([
+        {
+          $group: {
+            _id: "$status",
+            count: { $sum: 1 },
+            totalValue: { $sum: { $ifNull: ["$budget", 0] } },
+          },
         },
-      },
+      ]),
+      Lead.aggregate([
+        { $group: { _id: "$leadSource", count: { $sum: 1 } } },
+      ]),
+      Lead.countDocuments({ createdAt: { $gte: todayStart } }),
+      Lead.countDocuments({ assignedEmployee: { $ne: null } }),
+      Lead.aggregate([
+        { $match: { campaignName: { $nin: ["", null] } } },
+        {
+          $group: {
+            _id: "$campaignName",
+            campaignId: { $first: "$campaignId" },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
     ]);
+
     const countsMap = {};
     const stageSummary = {};
     let totalAll = 0;
@@ -205,28 +234,6 @@ exports.getLeads = async (req, res, next) => {
       totalAll += row.count;
       totalValueAll += row.totalValue || 0;
     }
-
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-
-    const [sourceAgg, todayCount, assignedCount, campaignsAgg] =
-      await Promise.all([
-        Lead.aggregate([
-          { $group: { _id: "$leadSource", count: { $sum: 1 } } },
-        ]),
-        Lead.countDocuments({ createdAt: { $gte: todayStart } }),
-        Lead.countDocuments({ assignedEmployee: { $ne: null } }),
-        Lead.aggregate([
-          { $match: { campaignName: { $nin: ["", null] } } },
-          {
-            $group: {
-              _id: "$campaignName",
-              campaignId: { $first: "$campaignId" },
-            },
-          },
-          { $sort: { _id: 1 } },
-        ]),
-      ]);
     const sourceMap = {};
     for (const s of sourceAgg) {
       if (s._id) sourceMap[s._id] = s.count;
