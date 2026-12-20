@@ -1,0 +1,907 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  LATE
+  HALF_DAY
+  ABSENT
+  ON_LEAVE
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  CONSULTATION
+  SITE_VISIT
+  DESIGN
+  QUOTATION
+  PROPOSAL_SENT
+  NEGOTIATION
+  APPROVED
+  CONVERTED
+  NOT_CONVERTED
+  LOST
+}
+
+enum ConsultationStatus {
+  SCHEDULED
+  CONFIRMED
+  COMPLETED
+  RESCHEDULED
+  CANCELLED
+}
+
+enum SiteStatus {
+  PLANNING
+  ACTIVE
+  ON_HOLD
+  DELAYED
+  COMPLETED
+  ARCHIVED
+}
+
+enum OfferLetterStatus {
+  DRAFT
+  GENERATED
+  SENT
+  ACCEPTED
+  REJECTED
+  REVOKED
+}
+
+enum PriorityLevel {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum ProjectStatus {
+  PLANNING
+  DESIGN
+  EXECUTION
+  ON_HOLD
+  COMPLETED
+  CANCELLED
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum QuotationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+}
+
+enum PaymentMethod {
+  CASH
+  BANK
+  ONLINE
+}
+
+model Role {
+  id          String       @id @default(uuid()) @db.Uuid
+  name        String       @unique @db.VarChar(50)
+  description String?
+  userRoles   UserRole[]
+  permissions Permission[]
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+  @@map("roles")
+}
+
+model Permission {
+  id        String   @id @default(uuid()) @db.Uuid
+  roleId    String   @map("role_id") @db.Uuid
+  module    String   @db.VarChar(60)
+  canView   Boolean  @default(false) @map("can_view")
+  canCreate Boolean  @default(false) @map("can_create")
+  canEdit   Boolean  @default(false) @map("can_edit")
+  canDelete Boolean  @default(false) @map("can_delete")
+  canExport Boolean  @default(false) @map("can_export")
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([roleId, module])
+  @@map("permissions")
+}
+
+model User {
+  id               String         @id @default(uuid()) @db.Uuid
+  name             String         @db.VarChar(120)
+  email            String         @unique @db.VarChar(150)
+  passwordHash     String         @map("password_hash")
+  status           UserStatus     @default(ACTIVE)
+  refreshTokenHash String?        @map("refresh_token_hash")
+  lastLoginAt      DateTime?      @map("last_login_at")
+  userRoles        UserRole[]
+  employee         Employee?
+  notifications    Notification[]
+  auditLogs        AuditLog[]
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+  deletedAt        DateTime?      @map("deleted_at")
+
+  @@map("users")
+}
+
+model UserRole {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  roleId    String   @map("role_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model Department {
+  id          String     @id @default(uuid()) @db.Uuid
+  name        String     @unique @db.VarChar(100)
+  description String?
+  employees   Employee[]
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+  deletedAt   DateTime?  @map("deleted_at")
+
+  @@map("departments")
+}
+
+model Employee {
+  id                    String                 @id @default(uuid()) @db.Uuid
+  userId                String?                @unique @map("user_id") @db.Uuid
+  employeeCode          String                 @unique @map("employee_code") @db.VarChar(40)
+  fullName              String                 @map("full_name") @db.VarChar(120)
+  phone                 String?                @db.VarChar(30)
+  departmentId          String?                @map("department_id") @db.Uuid
+  designation           String?                @db.VarChar(100)
+  managerId             String?                @map("manager_id") @db.Uuid
+  joiningDate           DateTime               @default(now()) @map("joining_date")
+  salary                Decimal                @default(0) @db.Decimal(12, 2)
+  documentsJson         Json                   @default("[]") @map("documents_json")
+  status                UserStatus             @default(ACTIVE)
+  user                  User?                  @relation(fields: [userId], references: [id], onDelete: SetNull)
+  department            Department?            @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  manager               Employee?              @relation("EmployeeManager", fields: [managerId], references: [id], onDelete: SetNull)
+  subordinates          Employee[]             @relation("EmployeeManager")
+  attendanceLogs        Attendance[]
+  attendanceCorrections AttendanceCorrection[] @relation("CorrectionRequester")
+  approvedCorrections   AttendanceCorrection[] @relation("CorrectionApprover")
+  assignedLeads         Lead[]
+  offerLetters          OfferLetter[]
+  leadActivities        LeadActivity[]
+  customerActivities    CustomerActivity[]
+  managedProjects       Project[]              @relation("ProjectManager")
+  managedSites          Site[]                 @relation("SiteManager")
+  supervisedSites       Site[]                 @relation("SiteSupervisor")
+  projectMembers        ProjectMember[]
+  taskAssignments       TaskAssignment[]
+  taskComments          TaskComment[]
+  expensesSubmitted     Expense[]
+  createdAt             DateTime               @default(now()) @map("created_at")
+  updatedAt             DateTime               @updatedAt @map("updated_at")
+  deletedAt             DateTime?              @map("deleted_at")
+
+  @@index([departmentId])
+  @@index([managerId])
+  @@index([status])
+  @@map("employees")
+}
+
+model Attendance {
+  id           String                 @id @default(uuid()) @db.Uuid
+  employeeId   String                 @map("employee_id") @db.Uuid
+  date         DateTime               @db.Date
+  checkInTime  DateTime?              @map("check_in_time")
+  checkOutTime DateTime?              @map("check_out_time")
+  workingHours Decimal                @default(0) @map("working_hours") @db.Decimal(5, 2)
+  status       AttendanceStatus       @default(PRESENT)
+  isLate       Boolean                @default(false) @map("is_late")
+  lateMinutes  Int                    @default(0) @map("late_minutes")
+  notes        String?
+  employee     Employee               @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  corrections  AttendanceCorrection[]
+  createdAt    DateTime               @default(now()) @map("created_at")
+  updatedAt    DateTime               @updatedAt @map("updated_at")
+
+  @@unique([employeeId, date])
+  @@index([date])
+  @@map("attendance")
+}
+
+model AttendanceCorrection {
+  id            String         @id @default(uuid()) @db.Uuid
+  attendanceId  String         @map("attendance_id") @db.Uuid
+  employeeId    String         @map("employee_id") @db.Uuid
+  requestedIn   DateTime?      @map("requested_in")
+  requestedOut  DateTime?      @map("requested_out")
+  reason        String
+  status        ApprovalStatus @default(PENDING)
+  reviewedById  String?        @map("reviewed_by_id") @db.Uuid
+  reviewComment String?        @map("review_comment")
+  attendance    Attendance     @relation(fields: [attendanceId], references: [id], onDelete: Cascade)
+  employee      Employee       @relation("CorrectionRequester", fields: [employeeId], references: [id], onDelete: Cascade)
+  reviewedBy    Employee?      @relation("CorrectionApprover", fields: [reviewedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime       @default(now()) @map("created_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
+
+  @@index([employeeId, status])
+  @@map("attendance_corrections")
+}
+
+model LeadSource {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @unique @db.VarChar(80)
+  leads     Lead[]
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("lead_sources")
+}
+
+model Lead {
+  id              String             @id @default(uuid()) @db.Uuid
+  leadNumber      String?            @unique @map("lead_number") @db.VarChar(40)
+  fullName        String             @map("full_name") @db.VarChar(120)
+  phone           String             @db.VarChar(30)
+  alternatePhone  String?            @map("alternate_phone") @db.VarChar(30)
+  email           String?            @db.VarChar(150)
+  address         String?
+  propertyName    String?            @map("property_name") @db.VarChar(150)
+  propertyType    String?            @map("property_type") @db.VarChar(80)
+  location        String?            @db.VarChar(150)
+  projectScope    String?            @map("project_scope") @db.VarChar(150)
+  estimatedBudget Decimal?           @map("estimated_budget") @db.Decimal(12, 2)
+  status          LeadStatus         @default(NEW)
+  priority        PriorityLevel      @default(MEDIUM)
+  sourceId        String?            @map("source_id") @db.Uuid
+  assignedToId    String?            @map("assigned_to_id") @db.Uuid
+  nextFollowUpAt  DateTime?          @map("next_follow_up_at")
+  notes           String?
+  metaLeadId      String?            @unique @map("meta_lead_id") @db.VarChar(100)
+  convertedAt     DateTime?          @map("converted_at")
+  convertedByName String?            @map("converted_by_name") @db.VarChar(120)
+  createdByName   String?            @map("created_by_name") @db.VarChar(120)
+  source          LeadSource?        @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  assignedTo      Employee?          @relation(fields: [assignedToId], references: [id], onDelete: SetNull)
+  activities      LeadActivity[]
+  remarksList     LeadRemark[]
+  stageHistory    LeadStageHistory[]
+  documents       LeadDocument[]
+  consultations   Consultation[]
+  customer        Customer?
+  quotations      Quotation[]
+  createdAt       DateTime           @default(now()) @map("created_at")
+  updatedAt       DateTime           @updatedAt @map("updated_at")
+  deletedAt       DateTime?          @map("deleted_at")
+
+  @@index([phone])
+  @@index([email])
+  @@index([status, assignedToId])
+  @@index([sourceId])
+  @@index([nextFollowUpAt])
+  @@index([createdAt])
+  @@map("leads")
+}
+
+model LeadRemark {
+  id           String   @id @default(uuid()) @db.Uuid
+  leadId       String   @map("lead_id") @db.Uuid
+  remark       String
+  employeeName String?  @map("employee_name") @db.VarChar(120)
+  lead         Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@index([leadId])
+  @@map("lead_remarks")
+}
+
+model LeadStageHistory {
+  id           String   @id @default(uuid()) @db.Uuid
+  leadId       String   @map("lead_id") @db.Uuid
+  fromStage    String?  @map("from_stage") @db.VarChar(50)
+  toStage      String   @map("to_stage") @db.VarChar(50)
+  changedBy    String?  @map("changed_by") @db.VarChar(120)
+  notes        String?
+  lead         Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([leadId])
+  @@map("lead_stage_history")
+}
+
+model LeadDocument {
+  id           String   @id @default(uuid()) @db.Uuid
+  leadId       String   @map("lead_id") @db.Uuid
+  fileName     String   @map("file_name") @db.VarChar(200)
+  fileUrl      String   @map("file_url")
+  mimeType     String?  @map("mime_type") @db.VarChar(100)
+  uploadedBy   String?  @map("uploaded_by") @db.VarChar(120)
+  lead         Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([leadId])
+  @@map("lead_documents")
+}
+
+model Consultation {
+  id               String             @id @default(uuid()) @db.Uuid
+  leadId           String?            @map("lead_id") @db.Uuid
+  clientName       String             @map("client_name") @db.VarChar(120)
+  consultationDate DateTime           @map("consultation_date") @db.Date
+  consultationTime String?            @map("consultation_time") @db.VarChar(30)
+  consultationType String?            @map("consultation_type") @db.VarChar(80)
+  designerName     String?            @map("designer_name") @db.VarChar(120)
+  location         String?            @db.VarChar(150)
+  notes            String?
+  status           ConsultationStatus @default(SCHEDULED)
+  lead             Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  @@index([leadId, status])
+  @@map("consultations")
+}
+
+model LeadActivity {
+  id           String    @id @default(uuid()) @db.Uuid
+  leadId       String    @map("lead_id") @db.Uuid
+  employeeId   String?   @map("employee_id") @db.Uuid
+  activityType String    @map("activity_type") @db.VarChar(50)
+  summary      String
+  scheduledAt  DateTime? @map("scheduled_at")
+  lead         Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  employee     Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@index([leadId])
+  @@map("lead_activities")
+}
+
+model Customer {
+  id          String             @id @default(uuid()) @db.Uuid
+  leadId      String?            @unique @map("lead_id") @db.Uuid
+  fullName    String             @map("full_name") @db.VarChar(120)
+  email       String?            @db.VarChar(150)
+  phone       String             @db.VarChar(30)
+  companyName String?            @map("company_name") @db.VarChar(150)
+  address     String?
+  notes       String?
+  lead        Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  activities  CustomerActivity[]
+  projects    Project[]
+  sites       Site[]
+  quotations  Quotation[]
+  createdAt   DateTime           @default(now()) @map("created_at")
+  updatedAt   DateTime           @updatedAt @map("updated_at")
+  deletedAt   DateTime?          @map("deleted_at")
+
+  @@map("customers")
+}
+
+model CustomerActivity {
+  id           String    @id @default(uuid()) @db.Uuid
+  customerId   String    @map("customer_id") @db.Uuid
+  employeeId   String?   @map("employee_id") @db.Uuid
+  activityType String    @map("activity_type") @db.VarChar(50)
+  summary      String
+  followUpAt   DateTime? @map("follow_up_at")
+  customer     Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  employee     Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@index([customerId])
+  @@map("customer_activities")
+}
+
+model Quotation {
+  id             String             @id @default(uuid()) @db.Uuid
+  quoteNumber    String             @unique @map("quote_number") @db.VarChar(50)
+  leadId         String?            @map("lead_id") @db.Uuid
+  customerId     String?            @map("customer_id") @db.Uuid
+  title          String             @db.VarChar(180)
+  subtotal       Decimal            @default(0) @db.Decimal(14, 2)
+  discountAmount Decimal            @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxAmount      Decimal            @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  grandTotal     Decimal            @default(0) @map("grand_total") @db.Decimal(14, 2)
+  status         QuotationStatus    @default(PENDING)
+  validUntil     DateTime?          @map("valid_until") @db.Date
+  lead           Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  customer       Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items          QuotationItem[]
+  history        QuotationHistory[]
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+  deletedAt      DateTime?          @map("deleted_at")
+
+  @@index([status])
+  @@map("quotations")
+}
+
+model QuotationItem {
+  id          String    @id @default(uuid()) @db.Uuid
+  quotationId String    @map("quotation_id") @db.Uuid
+  itemName    String    @map("item_name") @db.VarChar(160)
+  description String?
+  quantity    Decimal   @default(1) @db.Decimal(10, 2)
+  unitPrice   Decimal   @map("unit_price") @db.Decimal(14, 2)
+  gstPercent  Decimal   @default(18) @map("gst_percent") @db.Decimal(5, 2)
+  lineTotal   Decimal   @map("line_total") @db.Decimal(14, 2)
+  quotation   Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([quotationId])
+  @@map("quotation_items")
+}
+
+model QuotationHistory {
+  id          String    @id @default(uuid()) @db.Uuid
+  quotationId String    @map("quotation_id") @db.Uuid
+  action      String    @db.VarChar(60)
+  notes       String?
+  changedBy   String?   @map("changed_by") @db.VarChar(120)
+  quotation   Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([quotationId])
+  @@map("quotation_history")
+}
+
+model Project {
+  id               String             @id @default(uuid()) @db.Uuid
+  name             String             @db.VarChar(150)
+  description      String?
+  customerId       String             @map("customer_id") @db.Uuid
+  projectManagerId String?            @map("project_manager_id") @db.Uuid
+  location         String?            @db.VarChar(150)
+  status           ProjectStatus      @default(PLANNING)
+  progressPercent  Int                @default(0) @map("progress_percent")
+  budget           Decimal            @default(0) @db.Decimal(14, 2)
+  startDate        DateTime?          @map("start_date") @db.Date
+  deadline         DateTime?          @db.Date
+  customer         Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  projectManager   Employee?          @relation("ProjectManager", fields: [projectManagerId], references: [id], onDelete: SetNull)
+  members          ProjectMember[]
+  milestones       ProjectMilestone[]
+  documents        ProjectDocument[]
+  tasks            Task[]
+  expenses         Expense[]
+  transactions     Transaction[]
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+  deletedAt        DateTime?          @map("deleted_at")
+
+  @@index([status, customerId])
+  @@map("projects")
+}
+
+model ProjectMember {
+  id         String   @id @default(uuid()) @db.Uuid
+  projectId  String   @map("project_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  roleLabel  String?  @map("role_label") @db.VarChar(80)
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@unique([projectId, employeeId])
+  @@map("project_members")
+}
+
+model ProjectMilestone {
+  id          String    @id @default(uuid()) @db.Uuid
+  projectId   String    @map("project_id") @db.Uuid
+  title       String    @db.VarChar(150)
+  dueDate     DateTime? @map("due_date") @db.Date
+  isCompleted Boolean   @default(false) @map("is_completed")
+  project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([projectId])
+  @@map("project_milestones")
+}
+
+model ProjectDocument {
+  id         String   @id @default(uuid()) @db.Uuid
+  projectId  String   @map("project_id") @db.Uuid
+  title      String   @db.VarChar(160)
+  fileUrl    String   @map("file_url")
+  uploadedBy String?  @map("uploaded_by") @db.VarChar(120)
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@index([projectId])
+  @@map("project_documents")
+}
+
+model Task {
+  id             String           @id @default(uuid()) @db.Uuid
+  projectId      String?          @map("project_id") @db.Uuid
+  siteId         String?          @map("site_id") @db.Uuid
+  title          String           @db.VarChar(180)
+  description    String?
+  priority       PriorityLevel    @default(MEDIUM)
+  status         TaskStatus       @default(PENDING)
+  startDate      DateTime?        @map("start_date")
+  dueDate        DateTime?        @map("due_date")
+  completedAt    DateTime?        @map("completed_at")
+  attachmentUrls Json             @default("[]") @map("attachment_urls")
+  project        Project?         @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  site           Site?            @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  assignments    TaskAssignment[]
+  comments       TaskComment[]
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+  deletedAt      DateTime?        @map("deleted_at")
+
+  @@index([projectId, status])
+  @@map("tasks")
+}
+
+model TaskAssignment {
+  id         String   @id @default(uuid()) @db.Uuid
+  taskId     String   @map("task_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  task       Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@unique([taskId, employeeId])
+  @@map("task_assignments")
+}
+
+model TaskComment {
+  id        String    @id @default(uuid()) @db.Uuid
+  taskId    String    @map("task_id") @db.Uuid
+  authorId  String?   @map("author_id") @db.Uuid
+  comment   String
+  task      Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author    Employee? @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@index([taskId])
+  @@map("task_comments")
+}
+
+model ExpenseCategory {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @unique @db.VarChar(80)
+  expenses  Expense[]
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@map("expense_categories")
+}
+
+model Expense {
+  id             String           @id @default(uuid()) @db.Uuid
+  projectId      String?          @map("project_id") @db.Uuid
+  siteId         String?          @map("site_id") @db.Uuid
+  categoryId     String?          @map("category_id") @db.Uuid
+  submittedBy    String?          @map("submitted_by") @db.Uuid
+  description    String?
+  amount         Decimal          @db.Decimal(14, 2)
+  expenseDate    DateTime         @default(now()) @map("expense_date") @db.Date
+  paymentMethod  PaymentMethod    @default(BANK) @map("payment_method")
+  receiptUrl     String?          @map("receipt_url")
+  approvalStatus ApprovalStatus   @default(PENDING) @map("approval_status")
+  project        Project?         @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  site           Site?            @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  category       ExpenseCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  employee       Employee?        @relation(fields: [submittedBy], references: [id], onDelete: SetNull)
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+  deletedAt      DateTime?        @map("deleted_at")
+
+  @@index([projectId, expenseDate])
+  @@map("expenses")
+}
+
+model Transaction {
+  id              String          @id @default(uuid()) @db.Uuid
+  projectId       String?         @map("project_id") @db.Uuid
+  type            TransactionType
+  category        String          @db.VarChar(80)
+  description     String?
+  amount          Decimal         @db.Decimal(14, 2)
+  paymentMethod   PaymentMethod   @default(BANK) @map("payment_method")
+  status          String          @default("COMPLETED") @db.VarChar(40)
+  referenceNo     String?         @map("reference_no") @db.VarChar(100)
+  transactionDate DateTime        @default(now()) @map("transaction_date")
+  receiptUrl      String?         @map("receipt_url")
+  project         Project?        @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+  deletedAt       DateTime?       @map("deleted_at")
+
+  @@index([type, transactionDate])
+  @@map("transactions")
+}
+
+model Notification {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  title     String   @db.VarChar(160)
+  message   String
+  isRead    Boolean  @default(false) @map("is_read")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, isRead])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  action     String   @db.VarChar(80)
+  entityType String   @map("entity_type") @db.VarChar(80)
+  entityId   String?  @map("entity_id") @db.VarChar(80)
+  metadata   Json?
+  ipAddress  String?  @map("ip_address") @db.VarChar(60)
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@index([entityType, entityId, createdAt])
+  @@map("audit_logs")
+}
+
+// ── Site Management Module (8 Models) ────────────────────────────────────────
+model Site {
+  id                     String            @id @default(uuid()) @db.Uuid
+  siteCode               String            @unique @map("site_code") @db.VarChar(40)
+  name                   String            @db.VarChar(160)
+  clientId               String            @map("client_id") @db.Uuid
+  address                String
+  city                   String            @db.VarChar(80)
+  state                  String            @db.VarChar(80)
+  pinCode                String            @map("pin_code") @db.VarChar(20)
+  projectType            String            @map("project_type") @db.VarChar(100)
+  description            String?
+  managerId              String?           @map("manager_id") @db.Uuid
+  supervisorId           String?           @map("supervisor_id") @db.Uuid
+  startDate              DateTime?         @map("start_date") @db.Date
+  expectedCompletionDate DateTime?         @map("expected_completion_date") @db.Date
+  actualCompletionDate   DateTime?         @map("actual_completion_date") @db.Date
+  budget                 Decimal?          @db.Decimal(14, 2)
+  status                 SiteStatus        @default(ACTIVE)
+  overallProgress        Int               @default(0) @map("overall_progress")
+  isArchived             Boolean           @default(false) @map("is_archived")
+  client                 Customer          @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  manager                Employee?         @relation("SiteManager", fields: [managerId], references: [id], onDelete: SetNull)
+  supervisor             Employee?         @relation("SiteSupervisor", fields: [supervisorId], references: [id], onDelete: SetNull)
+  progressItems          SiteProgress[]
+  dailyUpdates           SiteDailyUpdate[]
+  visits                 SiteVisit[]
+  inspections            SiteInspection[]
+  gallery                SiteGallery[]
+  documents              SiteDocument[]
+  milestones             SiteMilestone[]
+  tasks                  Task[]
+  expenses               Expense[]
+  createdAt              DateTime          @default(now()) @map("created_at")
+  updatedAt              DateTime          @updatedAt @map("updated_at")
+  deletedAt              DateTime?         @map("deleted_at")
+
+  @@index([clientId, status])
+  @@index([managerId, supervisorId])
+  @@map("sites")
+}
+
+model SiteProgress {
+  id                     String    @id @default(uuid()) @db.Uuid
+  siteId                 String    @map("site_id") @db.Uuid
+  category               String    @db.VarChar(80)
+  workDescription        String?   @map("work_description")
+  startDate              DateTime? @map("start_date") @db.Date
+  expectedCompletionDate DateTime? @map("expected_completion_date") @db.Date
+  actualCompletionDate   DateTime? @map("actual_completion_date") @db.Date
+  progressPercent        Int       @default(0) @map("progress_percent")
+  status                 String    @default("Not Started") @db.VarChar(40)
+  remarks                String?
+  site                   Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  @@unique([siteId, category])
+  @@map("site_progress")
+}
+
+model SiteDailyUpdate {
+  id              String   @id @default(uuid()) @db.Uuid
+  siteId          String   @map("site_id") @db.Uuid
+  updateDate      DateTime @default(now()) @map("update_date") @db.Date
+  completedWork   String   @map("completed_work")
+  pendingWork     String?  @map("pending_work")
+  progressPercent Int      @default(0) @map("progress_percent")
+  remarks         String?
+  issues          String?
+  photosJson      Json     @default("[]") @map("photos_json")
+  submittedBy     String?  @map("submitted_by") @db.VarChar(120)
+  site            Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([siteId, updateDate])
+  @@map("site_daily_updates")
+}
+
+model SiteVisit {
+  id          String   @id @default(uuid()) @db.Uuid
+  siteId      String   @map("site_id") @db.Uuid
+  visitDate   DateTime @map("visit_date") @db.Date
+  visitorName String   @map("visitor_name") @db.VarChar(120)
+  purpose     String?  @db.VarChar(180)
+  notes       String?
+  status      String   @default("Scheduled") @db.VarChar(40)
+  site        Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([siteId])
+  @@map("site_visits")
+}
+
+model SiteInspection {
+  id                 String    @id @default(uuid()) @db.Uuid
+  siteId             String    @map("site_id") @db.Uuid
+  inspectionDate     DateTime  @map("inspection_date") @db.Date
+  inspectorName      String    @map("inspector_name") @db.VarChar(120)
+  checklistJson      Json      @default("[]") @map("checklist_json")
+  siteCondition      String    @map("site_condition") @db.VarChar(80)
+  issuesIdentified   String?   @map("issues_identified")
+  correctiveActions  String?   @map("corrective_actions")
+  photosJson         Json      @default("[]") @map("photos_json")
+  nextInspectionDate DateTime? @map("next_inspection_date") @db.Date
+  site               Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  @@index([siteId, inspectionDate])
+  @@map("site_inspections")
+}
+
+model SiteGallery {
+  id            String   @id @default(uuid()) @db.Uuid
+  siteId        String   @map("site_id") @db.Uuid
+  title         String?  @db.VarChar(160)
+  mediaType     String   @default("IMAGE") @map("media_type") @db.VarChar(20)
+  fileUrl       String   @map("file_url")
+  workCategory  String   @default("General") @map("work_category") @db.VarChar(80)
+  comparisonTag String   @default("GENERAL") @map("comparison_tag") @db.VarChar(20)
+  capturedDate  DateTime @default(now()) @map("captured_date") @db.Date
+  uploadedBy    String?  @map("uploaded_by") @db.VarChar(120)
+  site          Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([siteId, workCategory])
+  @@map("site_gallery")
+}
+
+model SiteDocument {
+  id         String   @id @default(uuid()) @db.Uuid
+  siteId     String   @map("site_id") @db.Uuid
+  docType    String   @map("doc_type") @db.VarChar(80)
+  title      String   @db.VarChar(180)
+  fileUrl    String   @map("file_url")
+  mimeType   String?  @map("mime_type") @db.VarChar(100)
+  uploadedBy String?  @map("uploaded_by") @db.VarChar(120)
+  site       Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([siteId])
+  @@map("site_documents")
+}
+
+model SiteMilestone {
+  id          String    @id @default(uuid()) @db.Uuid
+  siteId      String    @map("site_id") @db.Uuid
+  title       String    @db.VarChar(120)
+  sortOrder   Int       @default(0) @map("sort_order")
+  plannedDate DateTime? @map("planned_date") @db.Date
+  actualDate  DateTime? @map("actual_date") @db.Date
+  isCompleted Boolean   @default(false) @map("is_completed")
+  site        Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([siteId, sortOrder])
+  @@map("site_milestones")
+}
+
+model OfferLetter {
+  id                             String            @id @default(uuid()) @db.Uuid
+  offerLetterNumber              String            @unique @map("offer_letter_number") @db.VarChar(50)
+  employeeId                     String?           @map("employee_id") @db.Uuid
+  companyName                    String            @default("ARU Home Solutions") @map("company_name") @db.VarChar(180)
+  companyAddress                 String?           @map("company_address")
+  candidateName                  String            @map("candidate_name") @db.VarChar(120)
+  email                          String?           @db.VarChar(150)
+  mobile                         String?           @db.VarChar(30)
+  designation                    String            @db.VarChar(120)
+  department                     String?           @db.VarChar(120)
+  joiningDate                    DateTime?         @map("joining_date") @db.Date
+  offerLetterDate                DateTime          @default(now()) @map("offer_letter_date") @db.Date
+  monthlySalary                  Decimal           @default(0) @map("monthly_salary") @db.Decimal(12, 2)
+  salaryInWords                  String?           @map("salary_in_words") @db.VarChar(255)
+  annualCTC                      Decimal           @default(0) @map("annual_ctc") @db.Decimal(14, 2)
+  workingHours                   String?           @default("10:00 AM to 7:00 PM") @map("working_hours") @db.VarChar(100)
+  reportingTime                  String?           @default("9:45 AM") @map("reporting_time") @db.VarChar(60)
+  weeklyOff                      String?           @default("1 Weekly Off (6 Days Working)") @map("weekly_off") @db.VarChar(100)
+  noticePeriod                   String?           @default("45 Days") @map("notice_period") @db.VarChar(80)
+  employmentCommitment           String?           @default("One Year") @map("employment_commitment") @db.VarChar(100)
+  employmentType                 String?           @default("Full Time") @map("employment_type") @db.VarChar(60)
+  reportingManager               String?           @default("Management") @map("reporting_manager") @db.VarChar(120)
+  workLocation                   String?           @default("Office / Site") @map("work_location") @db.VarChar(160)
+  probationPeriod                String?           @default("3 Months") @map("probation_period") @db.VarChar(80)
+  rulesAndRegulations            Json?             @map("rules_and_regulations")
+  additionalTerms                String?           @map("additional_terms")
+  companyLogo                    String?           @map("company_logo")
+  authorizedSignatoryName        String?           @map("authorized_signatory_name") @db.VarChar(120)
+  authorizedSignatoryDesignation String?           @map("authorized_signatory_designation") @db.VarChar(120)
+  authorizedSignature            String?           @map("authorized_signature")
+  companySeal                    String?           @map("company_seal")
+  pdfUrl                         String?           @map("pdf_url")
+  signedPdfUrl                   String?           @map("signed_pdf_url")
+  candidateSignature             String?           @map("candidate_signature")
+  publicToken                    String?           @unique @map("public_token") @db.VarChar(100)
+  status                         OfferLetterStatus @default(DRAFT)
+  acceptedAt                     DateTime?         @map("accepted_at")
+  rejectedAt                     DateTime?         @map("rejected_at")
+  rejectionReason                String?           @map("rejection_reason")
+  createdBy                      String?           @map("created_by") @db.VarChar(120)
+  employee                       Employee?         @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  createdAt                      DateTime          @default(now()) @map("created_at")
+  updatedAt                      DateTime          @updatedAt @map("updated_at")
+  deletedAt                      DateTime?         @map("deleted_at")
+
+  @@index([employeeId])
+  @@index([status])
+  @@map("offer_letters")
+}

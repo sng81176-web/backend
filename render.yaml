@@ -3,8 +3,8 @@ services:
     name: ems-backend
     runtime: node
     plan: free
-    buildCommand: npm install
-    startCommand: node server.js
+    buildCommand: npm install && npx prisma generate
+    startCommand: npx prisma db push && node server.js
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
@@ -17,9 +17,13 @@ services:
         value: 20
       - key: MAX_TOTAL_UPLOAD_MB
         value: 500
-      - key: MONGODB_URI
+      - key: DATABASE_URL
+        sync: false
+      - key: FRONTEND_URL
         sync: false
       - key: JWT_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
         sync: false
       - key: JWT_EXPIRES_IN
         value: 7d

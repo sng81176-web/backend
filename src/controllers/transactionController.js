@@ -217,10 +217,19 @@ exports.getTransactions = async (req, res, next) => {
       txQuery = txQuery.skip(skip).limit(limit);
     }
 
-    const [transactions, total, empAgg, allCnt, paidCnt, unpaidCnt, receivedCnt] = await Promise.all([
+    const [
+      transactions,
+      total,
+      empAgg,
+      allCnt,
+      paidCnt,
+      unpaidCnt,
+      receivedCnt,
+    ] = await Promise.all([
       txQuery.lean(),
       Transaction.countDocuments(filterQuery),
-      req.query.employeeId && mongoose.Types.ObjectId.isValid(req.query.employeeId)
+      req.query.employeeId &&
+      mongoose.Types.ObjectId.isValid(req.query.employeeId)
         ? Transaction.aggregate([
             { $match: filterQuery },
             {
@@ -235,7 +244,9 @@ exports.getTransactions = async (req, res, next) => {
       Transaction.countDocuments(scopeQuery),
       Transaction.countDocuments({
         ...scopeQuery,
-        transactionType: { $in: ["Payment Sent", "Advance Payment", "Salary Payment", "Refund"] },
+        transactionType: {
+          $in: ["Payment Sent", "Advance Payment", "Salary Payment", "Refund"],
+        },
       }),
       Transaction.countDocuments({
         ...scopeQuery,
@@ -243,13 +254,18 @@ exports.getTransactions = async (req, res, next) => {
       }),
       Transaction.countDocuments({
         ...scopeQuery,
-        transactionType: { $in: ["Payment Received", "Quotation Payment", "Invoice Payment"] },
+        transactionType: {
+          $in: ["Payment Received", "Quotation Payment", "Invoice Payment"],
+        },
       }),
     ]);
 
     const employeeStats =
       Array.isArray(empAgg) && empAgg.length > 0
-        ? { count: empAgg[0].count || 0, totalAmount: empAgg[0].totalAmount || 0 }
+        ? {
+            count: empAgg[0].count || 0,
+            totalAmount: empAgg[0].totalAmount || 0,
+          }
         : req.query.employeeId
           ? { count: 0, totalAmount: 0 }
           : null;
@@ -258,9 +274,15 @@ exports.getTransactions = async (req, res, next) => {
     const pageEmpIds = Array.from(
       new Set(
         transactions
-          .map((t) => (t.employeeId && t.employeeId._id ? String(t.employeeId._id) : t.employeeId ? String(t.employeeId) : null))
-          .filter((id) => id && mongoose.Types.ObjectId.isValid(id))
-      )
+          .map((t) =>
+            t.employeeId && t.employeeId._id
+              ? String(t.employeeId._id)
+              : t.employeeId
+                ? String(t.employeeId)
+                : null,
+          )
+          .filter((id) => id && mongoose.Types.ObjectId.isValid(id)),
+      ),
     ).map((id) => new mongoose.Types.ObjectId(id));
 
     const employeeTotals = {};
@@ -325,8 +347,22 @@ exports.getTransactionSummary = async (req, res, next) => {
                 $cond: [
                   {
                     $and: [
-                      { $in: ["$status", ["Completed", "PAID", "Partially Paid"]] },
-                      { $in: ["$transactionType", ["Payment Received", "Quotation Payment", "Invoice Payment"]] },
+                      {
+                        $in: [
+                          "$status",
+                          ["Completed", "PAID", "Partially Paid"],
+                        ],
+                      },
+                      {
+                        $in: [
+                          "$transactionType",
+                          [
+                            "Payment Received",
+                            "Quotation Payment",
+                            "Invoice Payment",
+                          ],
+                        ],
+                      },
                     ],
                   },
                   { $ifNull: ["$amount", 0] },
@@ -426,7 +462,12 @@ exports.getTransactionSummary = async (req, res, next) => {
             pendingPayments: {
               $sum: {
                 $cond: [
-                  { $in: ["$status", ["Pending", "PENDING", "UNPAID", "Partially Paid"]] },
+                  {
+                    $in: [
+                      "$status",
+                      ["Pending", "PENDING", "UNPAID", "Partially Paid"],
+                    ],
+                  },
                   { $ifNull: ["$amount", 0] },
                   0,
                 ],
@@ -445,7 +486,8 @@ exports.getTransactionSummary = async (req, res, next) => {
       success: true,
       summary: {
         ...baseSummary,
-        totalTransactions: kpi.totalTransactions ?? baseSummary?.totalCount ?? 0,
+        totalTransactions:
+          kpi.totalTransactions ?? baseSummary?.totalCount ?? 0,
         totalAmountReceived: netReceived,
         grossAmountReceived: kpi.grossReceived || 0,
         totalAdvancePayments: kpi.totalAdvancePayments || 0,
@@ -486,12 +528,10 @@ exports.getTransactionById = async (req, res, next) => {
       .lean();
 
     if (!transaction) {
-      return res
-        .status(404)
-        .json({
-          success: false,
-          message: "Transaction not found or access denied.",
-        });
+      return res.status(404).json({
+        success: false,
+        message: "Transaction not found or access denied.",
+      });
     }
 
     res.status(200).json({
@@ -521,12 +561,10 @@ exports.getTransactionTimeline = async (req, res, next) => {
       .lean();
 
     if (!transaction) {
-      return res
-        .status(404)
-        .json({
-          success: false,
-          message: "Transaction not found or access denied.",
-        });
+      return res.status(404).json({
+        success: false,
+        message: "Transaction not found or access denied.",
+      });
     }
 
     res.status(200).json({
@@ -574,12 +612,10 @@ exports.createTransaction = async (req, res, next) => {
     } = req.body;
 
     if (!amount || isNaN(amount) || Number(amount) <= 0) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "Valid transaction amount is required.",
-        });
+      return res.status(400).json({
+        success: false,
+        message: "Valid transaction amount is required.",
+      });
     }
 
     if (idempotencyKey && String(idempotencyKey).trim()) {
@@ -706,7 +742,8 @@ exports.createTransaction = async (req, res, next) => {
     const resolvedType = transactionType || "Payment Received";
     const isAdvanceTx = resolvedType === "Advance Payment";
     const resolvedRecoveryType = isAdvanceTx
-      ? String(advanceRecoveryType || "RECOVERABLE").toUpperCase() === "NON_RECOVERABLE"
+      ? String(advanceRecoveryType || "RECOVERABLE").toUpperCase() ===
+        "NON_RECOVERABLE"
         ? "NON_RECOVERABLE"
         : "RECOVERABLE"
       : null;
@@ -721,12 +758,15 @@ exports.createTransaction = async (req, res, next) => {
     const newTransaction = new Transaction({
       transactionId,
       referenceId: referenceId ? referenceId.trim() : "",
-      idempotencyKey: idempotencyKey ? String(idempotencyKey).trim() : undefined,
+      idempotencyKey: idempotencyKey
+        ? String(idempotencyKey).trim()
+        : undefined,
       userId: req.user?._id,
       employeeId:
         resolvedEmployeeId ||
         (req.user?.role === "EMPLOYEE" ? req.user._id : undefined),
-      employeeName: resolvedEmployeeName || (isAdvanceTx ? "" : req.user?.name || ""),
+      employeeName:
+        resolvedEmployeeName || (isAdvanceTx ? "" : req.user?.name || ""),
       adminId:
         resolvedAdminId ||
         (req.user?.role === "ADMIN" ? req.user._id : undefined),
@@ -754,13 +794,18 @@ exports.createTransaction = async (req, res, next) => {
               resolvedRecoveryType === "NON_RECOVERABLE"
                 ? "NONE"
                 : recoveryMode || "CURRENT_PAYROLL",
-            targetPayrollMonth: targetPayrollMonth ? String(targetPayrollMonth).trim() : "",
+            targetPayrollMonth: targetPayrollMonth
+              ? String(targetPayrollMonth).trim()
+              : "",
             customRecoveryAmount:
-              customRecoveryAmount !== undefined && customRecoveryAmount !== null && customRecoveryAmount !== ""
+              customRecoveryAmount !== undefined &&
+              customRecoveryAmount !== null &&
+              customRecoveryAmount !== ""
                 ? Math.max(0, Number(customRecoveryAmount))
                 : null,
             recoveredAmount: 0,
-            remainingBalance: resolvedRecoveryType === "RECOVERABLE" ? Number(amount) : 0,
+            remainingBalance:
+              resolvedRecoveryType === "RECOVERABLE" ? Number(amount) : 0,
           }
         : {}),
       createdBy: req.user?._id,
@@ -784,7 +829,10 @@ exports.createTransaction = async (req, res, next) => {
     // Populate references before sending response so frontend immediately has all data
     const populatedTransaction = await Transaction.findById(newTransaction._id)
       .populate("userId", "name email phone role")
-      .populate("employeeId", "name email phone employeeId department designation")
+      .populate(
+        "employeeId",
+        "name email phone employeeId department designation",
+      )
       .populate("adminId", "name email phone")
       .populate("customerId", "name company phone email gstin")
       .populate("quotationId", "quotationNumber projectTitle pricing")
@@ -814,7 +862,9 @@ exports.createTransaction = async (req, res, next) => {
 
     let advanceSummary = null;
     if (isAdvanceTx && newTransaction.employeeId) {
-      advanceSummary = await getEmployeeAdvanceSummary(newTransaction.employeeId);
+      advanceSummary = await getEmployeeAdvanceSummary(
+        newTransaction.employeeId,
+      );
     }
 
     res.status(201).json({
@@ -844,12 +894,10 @@ exports.updateTransaction = async (req, res, next) => {
     const transaction = await Transaction.findOne({ _id: id, ...scopeQuery });
 
     if (!transaction) {
-      return res
-        .status(404)
-        .json({
-          success: false,
-          message: "Transaction not found or access denied.",
-        });
+      return res.status(404).json({
+        success: false,
+        message: "Transaction not found or access denied.",
+      });
     }
 
     const {
@@ -1008,12 +1056,10 @@ exports.refundTransaction = async (req, res, next) => {
     const transaction = await Transaction.findOne({ _id: id, ...scopeQuery });
 
     if (!transaction) {
-      return res
-        .status(404)
-        .json({
-          success: false,
-          message: "Transaction not found or access denied.",
-        });
+      return res.status(404).json({
+        success: false,
+        message: "Transaction not found or access denied.",
+      });
     }
 
     if (transaction.status === "Refunded") {
@@ -1146,12 +1192,10 @@ exports.deleteTransaction = async (req, res, next) => {
         ).toLowerCase();
 
     if (!isSuper) {
-      return res
-        .status(403)
-        .json({
-          success: false,
-          message: "Only Super Admin is authorized to delete transactions.",
-        });
+      return res.status(403).json({
+        success: false,
+        message: "Only Super Admin is authorized to delete transactions.",
+      });
     }
 
     const transaction = await Transaction.findByIdAndDelete(id);
@@ -1185,19 +1229,66 @@ exports.deleteTransaction = async (req, res, next) => {
  */
 exports.getMyAdvances = async (req, res, next) => {
   try {
-    const summary = await getEmployeeAdvanceSummary(req.user._id);
+    const Payroll = require("../models/Payroll");
+    const [summary, payrollAdvances] = await Promise.all([
+      getEmployeeAdvanceSummary(req.user._id),
+      Payroll.find({
+        userId: req.user._id,
+        "deductions.advance": { $gt: 0 },
+      })
+        .select("month deductions.advance status payment updatedAt createdAt")
+        .sort({ month: -1 })
+        .lean(),
+    ]);
+
+    let items = summary.transactions.slice().reverse();
+    let totalAdvanceReceived = summary.totalAdvanceReceived;
+    let totalRecoverableAdvance = summary.totalRecoverableAdvance;
+    let totalRecovered = summary.totalRecovered;
+    let outstandingBalance = summary.outstandingBalance;
+
+    // Fallback: if admin recorded advance directly in Payroll without an Advance Payment transaction,
+    // surface those payroll advance entries so the employee still sees them in My Advances.
+    if (items.length === 0 && payrollAdvances.length > 0) {
+      items = payrollAdvances.map((p) => {
+        const amt = Math.max(0, Number(p.deductions?.advance) || 0);
+        const isPaid =
+          p.status === "PAID" || p.payment?.paymentStatus === "PAID";
+        return {
+          _id: p._id,
+          transactionId: `PAY-ADV-${p.month}`,
+          transactionType: "Advance Payment",
+          amount: amt,
+          paymentMethod: p.payment?.paymentMethod || "Payroll",
+          status: isPaid ? "Completed" : "Pending",
+          advanceRecoveryType: "RECOVERABLE",
+          recoveryMode: "CURRENT_PAYROLL",
+          recoveredAmount: amt,
+          remainingBalance: 0,
+          recoveryStatus: "RECOVERED",
+          description: `Payroll Advance (${p.month})`,
+          transactionDate: p.payment?.paymentDate || p.updatedAt || p.createdAt,
+        };
+      });
+      const sumAmt = items.reduce((acc, it) => acc + it.amount, 0);
+      totalAdvanceReceived = sumAmt;
+      totalRecoverableAdvance = sumAmt;
+      totalRecovered = sumAmt;
+      outstandingBalance = 0;
+    }
+
     res.status(200).json({
       success: true,
       employeeId: req.user._id,
       employeeName: req.user.name,
       summary: {
-        totalAdvanceReceived: summary.totalAdvanceReceived,
-        totalRecoverableAdvance: summary.totalRecoverableAdvance,
+        totalAdvanceReceived,
+        totalRecoverableAdvance,
         totalNonRecoverablePayment: summary.totalNonRecoverablePayment,
-        totalRecovered: summary.totalRecovered,
-        outstandingBalance: summary.outstandingBalance,
+        totalRecovered,
+        outstandingBalance,
       },
-      data: summary.transactions.slice().reverse(), // latest first for display
+      data: items,
     });
   } catch (error) {
     next(error);
@@ -1212,18 +1303,30 @@ exports.getEmployeeAdvanceSummaryHandler = async (req, res, next) => {
   try {
     const { employeeId } = req.params;
     if (!mongoose.Types.ObjectId.isValid(employeeId)) {
-      return res.status(400).json({ success: false, message: "Invalid employee ID." });
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid employee ID." });
     }
 
     const roleUpper = (req.user?.role || "").toUpperCase();
     const isAdmin = roleUpper === "ADMIN" || roleUpper === "SUPER_ADMIN";
     if (!isAdmin && req.user._id.toString() !== employeeId) {
-      return res.status(403).json({ success: false, message: "Not authorized to inspect another employee's advance ledger." });
+      return res
+        .status(403)
+        .json({
+          success: false,
+          message:
+            "Not authorized to inspect another employee's advance ledger.",
+        });
     }
 
-    const emp = await User.findById(employeeId).select("name email employeeId department designation salary").lean();
+    const emp = await User.findById(employeeId)
+      .select("name email employeeId department designation salary")
+      .lean();
     if (!emp) {
-      return res.status(404).json({ success: false, message: "Employee not found." });
+      return res
+        .status(404)
+        .json({ success: false, message: "Employee not found." });
     }
 
     const summary = await getEmployeeAdvanceSummary(employeeId);
@@ -1268,29 +1371,45 @@ exports.createEmployeeAdvance = async (req, res, next) => {
     } = req.body;
 
     if (!employeeId || !mongoose.Types.ObjectId.isValid(employeeId)) {
-      return res.status(400).json({ success: false, message: "Valid employeeId is required." });
+      return res
+        .status(400)
+        .json({ success: false, message: "Valid employeeId is required." });
     }
 
-    const emp = await User.findById(employeeId).select("name email employeeId department designation salary").lean();
+    const emp = await User.findById(employeeId)
+      .select("name email employeeId department designation salary")
+      .lean();
     if (!emp) {
-      return res.status(404).json({ success: false, message: "Employee not found." });
+      return res
+        .status(404)
+        .json({ success: false, message: "Employee not found." });
     }
 
     const numAmount = Number(amount);
     if (!amount || isNaN(numAmount) || numAmount <= 0) {
-      return res.status(400).json({ success: false, message: "Valid advance amount (> 0) is required." });
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Valid advance amount (> 0) is required.",
+        });
     }
 
-    const normalizedType = String(advanceRecoveryType || "").toUpperCase().trim();
+    const normalizedType = String(advanceRecoveryType || "")
+      .toUpperCase()
+      .trim();
     if (!["RECOVERABLE", "NON_RECOVERABLE"].includes(normalizedType)) {
       return res.status(400).json({
         success: false,
-        message: "Recovery type is mandatory: select RECOVERABLE or NON_RECOVERABLE.",
+        message:
+          "Recovery type is mandatory: select RECOVERABLE or NON_RECOVERABLE.",
       });
     }
 
     if (idempotencyKey && String(idempotencyKey).trim()) {
-      const existingKey = await Transaction.findOne({ idempotencyKey: String(idempotencyKey).trim() }).lean();
+      const existingKey = await Transaction.findOne({
+        idempotencyKey: String(idempotencyKey).trim(),
+      }).lean();
       if (existingKey) {
         return res.status(409).json({
           success: false,
@@ -1301,7 +1420,9 @@ exports.createEmployeeAdvance = async (req, res, next) => {
     }
 
     if (referenceId && String(referenceId).trim()) {
-      const existingRef = await Transaction.findOne({ referenceId: String(referenceId).trim() }).lean();
+      const existingRef = await Transaction.findOne({
+        referenceId: String(referenceId).trim(),
+      }).lean();
       if (existingRef) {
         return res.status(409).json({
           success: false,
@@ -1311,26 +1432,42 @@ exports.createEmployeeAdvance = async (req, res, next) => {
       }
     }
 
-    const allowedModes = ["CURRENT_PAYROLL", "NEXT_SALARY", "PARTIAL", "CUSTOM"];
+    const allowedModes = [
+      "CURRENT_PAYROLL",
+      "NEXT_SALARY",
+      "PARTIAL",
+      "CUSTOM",
+    ];
     const resolvedMode =
       normalizedType === "NON_RECOVERABLE"
         ? "NONE"
         : allowedModes.includes(String(recoveryMode || "").toUpperCase())
-        ? String(recoveryMode).toUpperCase()
-        : "CURRENT_PAYROLL";
+          ? String(recoveryMode).toUpperCase()
+          : "CURRENT_PAYROLL";
 
     let resolvedCustomAmt = null;
     if (resolvedMode === "PARTIAL" || resolvedMode === "CUSTOM") {
-      if (customRecoveryAmount !== undefined && customRecoveryAmount !== null && customRecoveryAmount !== "") {
-        resolvedCustomAmt = Math.min(numAmount, Math.max(0, Number(customRecoveryAmount) || 0));
+      if (
+        customRecoveryAmount !== undefined &&
+        customRecoveryAmount !== null &&
+        customRecoveryAmount !== ""
+      ) {
+        resolvedCustomAmt = Math.min(
+          numAmount,
+          Math.max(0, Number(customRecoveryAmount) || 0),
+        );
       }
     }
 
     const parsedDate = transactionDate ? new Date(transactionDate) : new Date();
     const txMonth = `${parsedDate.getUTCFullYear()}-${String(parsedDate.getUTCMonth() + 1).padStart(2, "0")}`;
-    let resolvedTargetMonth = targetPayrollMonth ? String(targetPayrollMonth).trim() : "";
+    let resolvedTargetMonth = targetPayrollMonth
+      ? String(targetPayrollMonth).trim()
+      : "";
     if (!resolvedTargetMonth && resolvedMode === "NEXT_SALARY") {
-      const next = new Date(Date.UTC(parsedDate.getUTCFullYear(), parsedDate.getUTCMonth() + 1, 1));
+      const next = new Date(
+        Date.UTC(parsedDate.getUTCFullYear(), parsedDate.getUTCMonth() + 1, 1),
+      );
       resolvedTargetMonth = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}`;
     } else if (!resolvedTargetMonth && resolvedMode === "CURRENT_PAYROLL") {
       resolvedTargetMonth = txMonth;
@@ -1342,7 +1479,9 @@ exports.createEmployeeAdvance = async (req, res, next) => {
     const newTx = new Transaction({
       transactionId,
       referenceId: referenceId ? String(referenceId).trim() : "",
-      idempotencyKey: idempotencyKey ? String(idempotencyKey).trim() : undefined,
+      idempotencyKey: idempotencyKey
+        ? String(idempotencyKey).trim()
+        : undefined,
       userId: req.user._id,
       employeeId: emp._id,
       employeeName: emp.name,
@@ -1364,7 +1503,8 @@ exports.createEmployeeAdvance = async (req, res, next) => {
       customRecoveryAmount: resolvedCustomAmt,
       recoveredAmount: 0,
       remainingBalance: normalizedType === "RECOVERABLE" ? numAmount : 0,
-      recoveryStatus: normalizedType === "RECOVERABLE" ? "PENDING" : "NON_RECOVERABLE",
+      recoveryStatus:
+        normalizedType === "RECOVERABLE" ? "PENDING" : "NON_RECOVERABLE",
       createdBy: req.user._id,
       createdByName: req.user.name,
       timeline: [
@@ -1382,7 +1522,10 @@ exports.createEmployeeAdvance = async (req, res, next) => {
     await newTx.save();
 
     const populated = await Transaction.findById(newTx._id)
-      .populate("employeeId", "name email phone employeeId department designation")
+      .populate(
+        "employeeId",
+        "name email phone employeeId department designation",
+      )
       .populate("createdBy", "name email")
       .lean();
 
@@ -1406,7 +1549,10 @@ exports.createEmployeeAdvance = async (req, res, next) => {
         },
       });
     } catch (auditErr) {
-      console.warn("AuditLog warning in createEmployeeAdvance:", auditErr.message);
+      console.warn(
+        "AuditLog warning in createEmployeeAdvance:",
+        auditErr.message,
+      );
     }
 
     const io = req.app.get("io");
@@ -1453,32 +1599,50 @@ exports.updateAdvanceRecoverySettings = async (req, res, next) => {
   try {
     const { id } = req.params;
     if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ success: false, message: "Invalid Transaction ID." });
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid Transaction ID." });
     }
 
     const tx = await Transaction.findById(id);
     if (!tx || tx.transactionType !== "Advance Payment") {
-      return res.status(404).json({ success: false, message: "Advance transaction not found." });
+      return res
+        .status(404)
+        .json({ success: false, message: "Advance transaction not found." });
     }
 
-    if ((tx.recoveredAmount || 0) >= (tx.amount || 0) && tx.advanceRecoveryType === "RECOVERABLE") {
+    if (
+      (tx.recoveredAmount || 0) >= (tx.amount || 0) &&
+      tx.advanceRecoveryType === "RECOVERABLE"
+    ) {
       return res.status(400).json({
         success: false,
-        message: "This advance has already been fully recovered and cannot be modified.",
+        message:
+          "This advance has already been fully recovered and cannot be modified.",
       });
     }
 
-    const { advanceRecoveryType, recoveryMode, targetPayrollMonth, customRecoveryAmount, remarks, notes } = req.body;
+    const {
+      advanceRecoveryType,
+      recoveryMode,
+      targetPayrollMonth,
+      customRecoveryAmount,
+      remarks,
+      notes,
+    } = req.body;
 
     if (advanceRecoveryType) {
       const nextType = String(advanceRecoveryType).toUpperCase().trim();
       if (!["RECOVERABLE", "NON_RECOVERABLE"].includes(nextType)) {
-        return res.status(400).json({ success: false, message: "Invalid advanceRecoveryType." });
+        return res
+          .status(400)
+          .json({ success: false, message: "Invalid advanceRecoveryType." });
       }
       if (nextType === "NON_RECOVERABLE" && (tx.recoveredAmount || 0) > 0) {
         return res.status(400).json({
           success: false,
-          message: "Cannot convert to Non-Recoverable after salary recovery has already started.",
+          message:
+            "Cannot convert to Non-Recoverable after salary recovery has already started.",
         });
       }
       tx.advanceRecoveryType = nextType;
@@ -1492,7 +1656,11 @@ exports.updateAdvanceRecoverySettings = async (req, res, next) => {
     } else {
       if (recoveryMode) {
         const modeUpper = String(recoveryMode).toUpperCase().trim();
-        if (["CURRENT_PAYROLL", "NEXT_SALARY", "PARTIAL", "CUSTOM"].includes(modeUpper)) {
+        if (
+          ["CURRENT_PAYROLL", "NEXT_SALARY", "PARTIAL", "CUSTOM"].includes(
+            modeUpper,
+          )
+        ) {
           tx.recoveryMode = modeUpper;
         }
       }
@@ -1500,15 +1668,25 @@ exports.updateAdvanceRecoverySettings = async (req, res, next) => {
         tx.targetPayrollMonth = String(targetPayrollMonth || "").trim();
       }
       if (customRecoveryAmount !== undefined) {
-        const rem = Math.max(0, Number(tx.amount || 0) - Number(tx.recoveredAmount || 0));
+        const rem = Math.max(
+          0,
+          Number(tx.amount || 0) - Number(tx.recoveredAmount || 0),
+        );
         tx.customRecoveryAmount =
           customRecoveryAmount === null || customRecoveryAmount === ""
             ? null
             : Math.min(rem, Math.max(0, Number(customRecoveryAmount) || 0));
       }
-      tx.remainingBalance = Math.max(0, Number(tx.amount || 0) - Number(tx.recoveredAmount || 0));
+      tx.remainingBalance = Math.max(
+        0,
+        Number(tx.amount || 0) - Number(tx.recoveredAmount || 0),
+      );
       tx.recoveryStatus =
-        tx.remainingBalance <= 0 ? "RECOVERED" : (tx.recoveredAmount || 0) > 0 ? "PARTIAL" : "PENDING";
+        tx.remainingBalance <= 0
+          ? "RECOVERED"
+          : (tx.recoveredAmount || 0) > 0
+            ? "PARTIAL"
+            : "PENDING";
     }
 
     const noteText = remarks !== undefined ? remarks : notes;
@@ -1527,7 +1705,9 @@ exports.updateAdvanceRecoverySettings = async (req, res, next) => {
 
     await tx.save();
 
-    const summary = tx.employeeId ? await getEmployeeAdvanceSummary(tx.employeeId) : null;
+    const summary = tx.employeeId
+      ? await getEmployeeAdvanceSummary(tx.employeeId)
+      : null;
     const io = req.app.get("io");
     if (io && tx.employeeId) {
       io.emit("advance_updated", {
@@ -1562,11 +1742,11 @@ exports.updateAdvanceRecoverySettings = async (req, res, next) => {
 exports.getClientAdvances = async (req, res, next) => {
   try {
     const advances = await Transaction.find({
-      transactionType: 'Advance Payment',
-      advanceCategory: 'CLIENT',
+      transactionType: "Advance Payment",
+      advanceCategory: "CLIENT",
     })
-      .populate('customerId', 'name phone email')
-      .populate('projectId', 'name projectId')
+      .populate("customerId", "name phone email")
+      .populate("projectId", "name projectId")
       .sort({ transactionDate: -1, createdAt: -1 });
 
     res.status(200).json({
@@ -1597,11 +1777,18 @@ exports.createClientAdvance = async (req, res, next) => {
 
     const numAmount = Number(amount);
     if (!amount || isNaN(numAmount) || numAmount <= 0) {
-      return res.status(400).json({ success: false, message: 'Valid advance amount (> 0) is required.' });
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Valid advance amount (> 0) is required.",
+        });
     }
 
     if (idempotencyKey && String(idempotencyKey).trim()) {
-      const existingKey = await Transaction.findOne({ idempotencyKey: String(idempotencyKey).trim() }).lean();
+      const existingKey = await Transaction.findOne({
+        idempotencyKey: String(idempotencyKey).trim(),
+      }).lean();
       if (existingKey) {
         return res.status(409).json({
           success: false,
@@ -1612,7 +1799,9 @@ exports.createClientAdvance = async (req, res, next) => {
     }
 
     if (referenceId && String(referenceId).trim()) {
-      const existingRef = await Transaction.findOne({ referenceId: String(referenceId).trim() }).lean();
+      const existingRef = await Transaction.findOne({
+        referenceId: String(referenceId).trim(),
+      }).lean();
       if (existingRef) {
         return res.status(409).json({
           success: false,
@@ -1622,17 +1811,17 @@ exports.createClientAdvance = async (req, res, next) => {
       }
     }
 
-    let resolvedCustomerName = String(customerName || '').trim();
+    let resolvedCustomerName = String(customerName || "").trim();
     if (customerId && mongoose.Types.ObjectId.isValid(customerId)) {
-      const Client = require('../models/Client');
-      const clientDoc = await Client.findById(customerId).select('name').lean();
+      const Client = require("../models/Client");
+      const clientDoc = await Client.findById(customerId).select("name").lean();
       if (clientDoc) resolvedCustomerName = clientDoc.name;
     }
 
-    let resolvedProjectName = String(projectName || '').trim();
+    let resolvedProjectName = String(projectName || "").trim();
     if (projectId && mongoose.Types.ObjectId.isValid(projectId)) {
-      const Project = require('../models/Project');
-      const projDoc = await Project.findById(projectId).select('name').lean();
+      const Project = require("../models/Project");
+      const projDoc = await Project.findById(projectId).select("name").lean();
       if (projDoc) resolvedProjectName = projDoc.name;
     }
 
@@ -1643,39 +1832,47 @@ exports.createClientAdvance = async (req, res, next) => {
 
     const tx = await Transaction.create({
       transactionId: txId,
-      referenceId: referenceId ? String(referenceId).trim() : '',
-      idempotencyKey: idempotencyKey ? String(idempotencyKey).trim() : undefined,
-      customerId: customerId && mongoose.Types.ObjectId.isValid(customerId) ? customerId : undefined,
-      customerName: resolvedCustomerName || 'Client',
-      projectId: projectId && mongoose.Types.ObjectId.isValid(projectId) ? projectId : undefined,
+      referenceId: referenceId ? String(referenceId).trim() : "",
+      idempotencyKey: idempotencyKey
+        ? String(idempotencyKey).trim()
+        : undefined,
+      customerId:
+        customerId && mongoose.Types.ObjectId.isValid(customerId)
+          ? customerId
+          : undefined,
+      customerName: resolvedCustomerName || "Client",
+      projectId:
+        projectId && mongoose.Types.ObjectId.isValid(projectId)
+          ? projectId
+          : undefined,
       projectName: resolvedProjectName,
-      transactionType: 'Advance Payment',
-      advanceCategory: 'CLIENT',
-      paymentMethod: paymentMethod || 'UPI',
+      transactionType: "Advance Payment",
+      advanceCategory: "CLIENT",
+      paymentMethod: paymentMethod || "UPI",
       agreedAmount: totalAgreed,
       amount: numAmount,
       remainingBalance: remaining,
-      status: remaining <= 0 ? 'Completed' : 'Partially Paid',
+      status: remaining <= 0 ? "Completed" : "Partially Paid",
       transactionDate: parsedDate,
-      description: `Client Advance${resolvedProjectName ? ` - ${resolvedProjectName}` : ''}`,
-      notes: String(remarks || '').trim(),
+      description: `Client Advance${resolvedProjectName ? ` - ${resolvedProjectName}` : ""}`,
+      notes: String(remarks || "").trim(),
       adminId: req.user._id,
       adminName: req.user.name,
       partialPayments: [
         {
           amount: numAmount,
-          paymentMethod: paymentMethod || 'UPI',
-          referenceId: referenceId ? String(referenceId).trim() : '',
+          paymentMethod: paymentMethod || "UPI",
+          referenceId: referenceId ? String(referenceId).trim() : "",
           paymentDate: parsedDate,
-          remarks: String(remarks || '').trim() || 'Initial advance payment',
+          remarks: String(remarks || "").trim() || "Initial advance payment",
           recordedBy: req.user._id,
           recordedByName: req.user.name,
         },
       ],
       timeline: [
         {
-          previousStatus: '',
-          newStatus: remaining <= 0 ? 'Completed' : 'Partially Paid',
+          previousStatus: "",
+          newStatus: remaining <= 0 ? "Completed" : "Partially Paid",
           changedBy: req.user._id,
           changedByName: req.user.name,
           changedAt: new Date(),
@@ -1684,9 +1881,12 @@ exports.createClientAdvance = async (req, res, next) => {
       ],
     });
 
-    const io = req.app.get('io');
+    const io = req.app.get("io");
     if (io) {
-      io.emit('transaction_updated', { type: 'CLIENT_ADVANCE_CREATED', transaction: tx });
+      io.emit("transaction_updated", {
+        type: "CLIENT_ADVANCE_CREATED",
+        transaction: tx,
+      });
     }
 
     res.status(201).json({
@@ -1701,18 +1901,29 @@ exports.createClientAdvance = async (req, res, next) => {
 
 exports.recordPartialPayment = async (req, res, next) => {
   try {
-    const { amount, paymentMethod, referenceId, paymentDate, remarks } = req.body;
+    const { amount, paymentMethod, referenceId, paymentDate, remarks } =
+      req.body;
     const addAmount = Number(amount);
     if (!amount || isNaN(addAmount) || addAmount <= 0) {
-      return res.status(400).json({ success: false, message: 'Valid partial payment amount (> 0) is required.' });
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Valid partial payment amount (> 0) is required.",
+        });
     }
 
     const tx = await Transaction.findById(req.params.id);
     if (!tx) {
-      return res.status(404).json({ success: false, message: 'Transaction not found.' });
+      return res
+        .status(404)
+        .json({ success: false, message: "Transaction not found." });
     }
 
-    const agreed = Math.max(Number(tx.agreedAmount) || Number(tx.amount) || 0, Number(tx.amount) + addAmount);
+    const agreed = Math.max(
+      Number(tx.agreedAmount) || Number(tx.amount) || 0,
+      Number(tx.amount) + addAmount,
+    );
     const prevPaid = Number(tx.amount) || 0;
     const newPaid = prevPaid + addAmount;
     const newRemaining = Math.max(0, agreed - newPaid);
@@ -1721,14 +1932,14 @@ exports.recordPartialPayment = async (req, res, next) => {
     tx.agreedAmount = agreed;
     tx.amount = newPaid;
     tx.remainingBalance = newRemaining;
-    tx.status = newRemaining <= 0 ? 'Completed' : 'Partially Paid';
+    tx.status = newRemaining <= 0 ? "Completed" : "Partially Paid";
     if (!tx.partialPayments) tx.partialPayments = [];
     tx.partialPayments.push({
       amount: addAmount,
-      paymentMethod: paymentMethod || tx.paymentMethod || 'UPI',
-      referenceId: referenceId ? String(referenceId).trim() : '',
+      paymentMethod: paymentMethod || tx.paymentMethod || "UPI",
+      referenceId: referenceId ? String(referenceId).trim() : "",
       paymentDate: paymentDate ? new Date(paymentDate) : new Date(),
-      remarks: String(remarks || '').trim(),
+      remarks: String(remarks || "").trim(),
       recordedBy: req.user._id,
       recordedByName: req.user.name,
     });
@@ -1743,9 +1954,12 @@ exports.recordPartialPayment = async (req, res, next) => {
 
     await tx.save();
 
-    const io = req.app.get('io');
+    const io = req.app.get("io");
     if (io) {
-      io.emit('transaction_updated', { type: 'PARTIAL_PAYMENT', transaction: tx });
+      io.emit("transaction_updated", {
+        type: "PARTIAL_PAYMENT",
+        transaction: tx,
+      });
     }
 
     res.status(200).json({
@@ -1831,8 +2045,19 @@ exports.getEmployeeWisePaymentSummary = async (req, res, next) => {
               $cond: [
                 {
                   $and: [
-                    { $in: ["$status", ["Completed", "PAID", "Partially Paid"]] },
-                    { $in: ["$transactionType", ["Payment Received", "Quotation Payment", "Invoice Payment"]] },
+                    {
+                      $in: ["$status", ["Completed", "PAID", "Partially Paid"]],
+                    },
+                    {
+                      $in: [
+                        "$transactionType",
+                        [
+                          "Payment Received",
+                          "Quotation Payment",
+                          "Invoice Payment",
+                        ],
+                      ],
+                    },
                   ],
                 },
                 { $ifNull: ["$amount", 0] },
@@ -1970,7 +2195,9 @@ exports.getEmployeePaymentDetails = async (req, res, next) => {
   try {
     const { employeeId } = req.params;
     if (!mongoose.Types.ObjectId.isValid(employeeId)) {
-      return res.status(400).json({ success: false, message: "Invalid Employee ID." });
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid Employee ID." });
     }
 
     const scopeQuery = buildScopeQuery(req);
@@ -1986,7 +2213,9 @@ exports.getEmployeePaymentDetails = async (req, res, next) => {
 
     const [employee, transactions, customerBreakdown] = await Promise.all([
       User.findById(employeeId)
-        .select("name email phone employeeId department designation role status")
+        .select(
+          "name email phone employeeId department designation role status",
+        )
         .lean(),
       Transaction.find(baseFilter)
         .populate("customerId", "name company phone")
@@ -1998,7 +2227,10 @@ exports.getEmployeePaymentDetails = async (req, res, next) => {
         {
           $match: {
             ...baseFilter,
-            $or: [{ customerId: { $ne: null } }, { customerName: { $nin: ["", null] } }],
+            $or: [
+              { customerId: { $ne: null } },
+              { customerName: { $nin: ["", null] } },
+            ],
           },
         },
         {
@@ -2049,7 +2281,10 @@ exports.getEmployeePaymentDetails = async (req, res, next) => {
           if (tx.advanceRecoveryType === "RECOVERABLE") {
             summary.recoverableAmount += amt;
             if (tx.recoveryStatus !== "RECOVERED") {
-              summary.outstandingAmount += Math.max(0, amt - Number(tx.recoveredAmount || 0));
+              summary.outstandingAmount += Math.max(
+                0,
+                amt - Number(tx.recoveredAmount || 0),
+              );
             }
           } else {
             summary.nonRecoverableAmount += amt;
@@ -2057,7 +2292,9 @@ exports.getEmployeePaymentDetails = async (req, res, next) => {
         }
         if (
           ["Completed", "PAID", "Partially Paid"].includes(tx.status) &&
-          ["Payment Received", "Quotation Payment", "Invoice Payment"].includes(tx.transactionType)
+          ["Payment Received", "Quotation Payment", "Invoice Payment"].includes(
+            tx.transactionType,
+          )
         ) {
           summary.totalPaymentReceived += amt;
         }
@@ -2136,11 +2373,27 @@ exports.getClientWisePaymentSummary = async (req, res, next) => {
               $cond: [
                 {
                   $and: [
-                    { $in: ["$status", ["Completed", "PAID", "Partially Paid", "completed", "paid"]] },
+                    {
+                      $in: [
+                        "$status",
+                        [
+                          "Completed",
+                          "PAID",
+                          "Partially Paid",
+                          "completed",
+                          "paid",
+                        ],
+                      ],
+                    },
                     {
                       $in: [
                         "$transactionType",
-                        ["Payment Received", "Quotation Payment", "Invoice Payment", "Advance Payment"],
+                        [
+                          "Payment Received",
+                          "Quotation Payment",
+                          "Invoice Payment",
+                          "Advance Payment",
+                        ],
                       ],
                     },
                   ],
@@ -2167,7 +2420,12 @@ exports.getClientWisePaymentSummary = async (req, res, next) => {
           pendingAmount: {
             $sum: {
               $cond: [
-                { $in: ["$status", ["Pending", "PENDING", "Partially Paid", "PARTIALLY_PAID"]] },
+                {
+                  $in: [
+                    "$status",
+                    ["Pending", "PENDING", "Partially Paid", "PARTIALLY_PAID"],
+                  ],
+                },
                 {
                   $cond: [
                     { $gt: [{ $ifNull: ["$remainingBalance", 0] }, 0] },
@@ -2215,9 +2473,16 @@ exports.getClientWisePaymentSummary = async (req, res, next) => {
           _id: 1,
           clientKey: "$_id",
           customerId: "$customerId",
-          clientName: { $ifNull: ["$clientDoc.name", { $ifNull: ["$rawCustomerName", "Client"] }] },
+          clientName: {
+            $ifNull: [
+              "$clientDoc.name",
+              { $ifNull: ["$rawCustomerName", "Client"] },
+            ],
+          },
           company: { $ifNull: ["$clientDoc.company", ""] },
-          phone: { $ifNull: ["$clientDoc.phone", { $ifNull: ["$mobileNumber", ""] }] },
+          phone: {
+            $ifNull: ["$clientDoc.phone", { $ifNull: ["$mobileNumber", ""] }],
+          },
           email: { $ifNull: ["$clientDoc.email", ""] },
           totalTransactions: 1,
           totalAmount: 1,
@@ -2249,7 +2514,9 @@ exports.getClientPaymentDetails = async (req, res, next) => {
   try {
     const rawKey = decodeURIComponent(req.params.clientKey || "").trim();
     if (!rawKey) {
-      return res.status(400).json({ success: false, message: "Invalid Client identifier." });
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid Client identifier." });
     }
 
     const isObjectId = mongoose.Types.ObjectId.isValid(rawKey);
@@ -2265,7 +2532,9 @@ exports.getClientPaymentDetails = async (req, res, next) => {
 
     const Client = require("../models/Client");
     const [clientDoc, transactions] = await Promise.all([
-      isObjectId ? Client.findById(rawKey).select("name company phone email city").lean() : Promise.resolve(null),
+      isObjectId
+        ? Client.findById(rawKey).select("name company phone email city").lean()
+        : Promise.resolve(null),
       Transaction.find(baseFilter)
         .populate("employeeId", "name employeeId")
         .populate("adminId", "name")
@@ -2294,13 +2563,27 @@ exports.getClientPaymentDetails = async (req, res, next) => {
           summary.totalAdvances += amt;
         }
         if (
-          ["Completed", "PAID", "Partially Paid", "completed", "paid"].includes(tx.status) &&
-          ["Payment Received", "Quotation Payment", "Invoice Payment", "Advance Payment"].includes(tx.transactionType)
+          ["Completed", "PAID", "Partially Paid", "completed", "paid"].includes(
+            tx.status,
+          ) &&
+          [
+            "Payment Received",
+            "Quotation Payment",
+            "Invoice Payment",
+            "Advance Payment",
+          ].includes(tx.transactionType)
         ) {
           summary.totalReceived += amt;
         }
-        if (["Pending", "PENDING", "Partially Paid", "PARTIALLY_PAID"].includes(tx.status)) {
-          summary.pendingAmount += Number(tx.remainingBalance || 0) > 0 ? Number(tx.remainingBalance) : amt;
+        if (
+          ["Pending", "PENDING", "Partially Paid", "PARTIALLY_PAID"].includes(
+            tx.status,
+          )
+        ) {
+          summary.pendingAmount +=
+            Number(tx.remainingBalance || 0) > 0
+              ? Number(tx.remainingBalance)
+              : amt;
         }
       }
       if (tx.status === "Refunded" || tx.transactionType === "Refund") {
@@ -2315,7 +2598,11 @@ exports.getClientPaymentDetails = async (req, res, next) => {
         (typeof tx.adminId === "object" ? tx.adminId?.name : "") ||
         "Admin / Direct";
       if (!employeeMap.has(empName)) {
-        employeeMap.set(empName, { employeeName: empName, count: 0, totalAmount: 0 });
+        employeeMap.set(empName, {
+          employeeName: empName,
+          count: 0,
+          totalAmount: 0,
+        });
       }
       const eRow = employeeMap.get(empName);
       eRow.count += 1;
@@ -2330,7 +2617,9 @@ exports.getClientPaymentDetails = async (req, res, next) => {
         phone: transactions[0]?.mobileNumber || "",
       },
       summary,
-      employeeBreakdown: Array.from(employeeMap.values()).sort((a, b) => b.totalAmount - a.totalAmount),
+      employeeBreakdown: Array.from(employeeMap.values()).sort(
+        (a, b) => b.totalAmount - a.totalAmount,
+      ),
       refundHistory,
       transactions,
     });

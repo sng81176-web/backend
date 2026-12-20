@@ -2,40 +2,13 @@ require("dotenv").config();
 const http = require("http");
 const { Server } = require("socket.io");
 const app = require("./app");
-const connectDB = require("./src/config/db");
-const googleDriveService = require("./src/services/googleDrive.service");
+const prisma = require("./src/config/prisma");
 
 const PORT = process.env.PORT || 5001;
 
 const startServer = async () => {
-  // Connect database and initialize services (updated schema)
-  await connectDB();
-
-  // Initialize Google Drive folder structure in the background (non-blocking for fast cold-start)
-  googleDriveService.initializeFolderStructure().catch((driveErr) => {
-    console.warn("⚠️ [GoogleDriveService] Background folder initialization warning:", driveErr.message);
-  });
-
-  // Enforce Super Admin and revoke disabled accounts
-  try {
-    const { syncSuperAdminAndRevokeOldAccounts } = require("./src/controllers/authController");
-    await syncSuperAdminAndRevokeOldAccounts();
-  } catch (syncErr) {
-    console.warn("⚠️ Failed to sync Super Admin:", syncErr.message);
-  }
-
-  // Scheduled 45-day attendance selfie cleanup (Runs on startup & every 24 hrs)
-  try {
-    const { performSelfieCleanup45Days } = require("./src/controllers/attendanceController");
-    setTimeout(() => {
-      performSelfieCleanup45Days();
-    }, 10000);
-    setInterval(() => {
-      performSelfieCleanup45Days();
-    }, 24 * 60 * 60 * 1000);
-  } catch (err) {
-    console.warn("⚠️ Failed to initialize selfie cleanup timer:", err.message);
-  }
+  await prisma.$connect();
+  console.log("✅ Connected to PostgreSQL via Prisma");
 
 
   // Create HTTP server & raise timeout for large (up to 100MB) streaming file uploads

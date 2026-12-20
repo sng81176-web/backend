@@ -1967,18 +1967,34 @@ exports.refreshToken = async (req, res, next) => {
       });
     }
 
-    // Rotate refresh token cleanly
+    // Rotate refresh token with a 2-minute grace window on the previous token
+    // so dropped/retried mobile responses do not cause unexpected logouts.
     const newAccessToken = generateToken(user._id);
     const newRefreshToken = generateToken.generateRefreshToken();
     const newRefreshHash = generateToken.hashToken(newRefreshToken);
-
-    const remainingActive = (user.refreshTokens || []).filter(
-      (t) =>
-        t &&
-        t.tokenHash !== incomingHash &&
-        t.expiresAt &&
-        new Date(t.expiresAt) > now,
+    const graceExpiresAt = new Date(
+      Math.min(
+        new Date(matchedEntry.expiresAt).getTime(),
+        Date.now() + 2 * 60 * 1000,
+      ),
     );
+
+    const remainingActive = (user.refreshTokens || [])
+      .filter(
+        (t) =>
+          t &&
+          t.expiresAt &&
+          new Date(t.expiresAt) > now,
+      )
+      .map((t) =>
+        t.tokenHash === incomingHash
+          ? {
+              tokenHash: t.tokenHash,
+              expiresAt: graceExpiresAt,
+              createdAt: t.createdAt || now,
+            }
+          : t,
+      );
     remainingActive.push({
       tokenHash: newRefreshHash,
       expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),

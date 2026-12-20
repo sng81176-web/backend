@@ -6,11 +6,17 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
+    "prisma:generate": "prisma generate",
+    "prisma:push": "prisma db push",
+    "prisma:migrate": "prisma migrate dev --name init",
+    "prisma:seed": "node prisma/seed.js",
     "seed:admin": "node src/scripts/seedAdmin.js",
     "drive:token": "node src/scripts/generateDriveRefreshToken.js",
-    "drive:migrate-local": "node src/scripts/migrateLocalUploadsToDrive.js"
+    "drive:migrate-local": "node src/scripts/migrateLocalUploadsToDrive.js",
+    "postinstall": "prisma skills sync || exit 0"
   },
   "dependencies": {
+    "@prisma/client": "6.19.3",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
@@ -26,9 +32,11 @@
     "nodemailer": "^10.0.10",
     "resend": "^6.39.0",
     "socket.io": "^4.8.3",
-    "uuid": "^10.0.0"
+    "uuid": "^10.0.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "nodemon": "^3.1.4"
+    "nodemon": "^3.1.4",
+    "prisma": "6.19.3"
   }
 }

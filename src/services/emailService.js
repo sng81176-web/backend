@@ -6,7 +6,7 @@
  *
  * Required env vars:
  *   RESEND_API_KEY  — from https://resend.com/api-keys
- *   EMAIL_FROM      — e.g. "Altera Interior <noreply@alterainterior.com>"
+ *   EMAIL_FROM      — e.g. "ARU HOME SOLUTIONS <noreply@alterainterior.com>"
  *                     (domain must be verified in Resend dashboard)
  *                     For initial testing use: "onboarding@resend.dev"
  */
@@ -29,7 +29,7 @@ function getResend() {
 }
 
 const FROM_ADDRESS =
-  process.env.EMAIL_FROM || '"Altera Interior" <onboarding@resend.dev>';
+  process.env.EMAIL_FROM || '"ARU HOME SOLUTIONS" <onboarding@resend.dev>';
 
 // ─── Internal helper ────────────────────────────────────────────────────────
 
@@ -121,7 +121,7 @@ const sendReportEmail = async ({
   const html = `
     <div style="font-family: 'Segoe UI', Arial, sans-serif; padding: 24px; max-width: 650px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e5e5; border-radius: 12px;">
       <div style="text-align: center; border-bottom: 2px solid #7A131A; padding-bottom: 16px; margin-bottom: 20px;">
-        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ALTERA INTERIOR</h1>
+        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ARU HOME SOLUTIONS</h1>
         <p style="color: #666666; margin: 4px 0 0 0; font-size: 13px;">The Modern Home Maker • Report</p>
       </div>
       <h2 style="color: #111111; font-size: 18px; margin-bottom: 8px;">${reportType} Report — ${period}</h2>
@@ -131,7 +131,7 @@ const sendReportEmail = async ({
       </p>
       <hr style="border: none; border-top: 1px solid #eeeeee; margin: 24px 0 16px 0;" />
       <p style="font-size: 11px; color: #999999; text-align: center; margin: 0;">
-        © ${new Date().getFullYear()} Altera Interior. All rights reserved. This is an automated email from your EMS application.
+        © ${new Date().getFullYear()} ARU HOME SOLUTIONS. All rights reserved. This is an automated email from your EMS application.
       </p>
     </div>
   `;
@@ -140,9 +140,9 @@ const sendReportEmail = async ({
     const result = await _send({
       from:
         process.env.EMAIL_FROM ||
-        '"Altera Interior" <reports@alterainterior.com>',
+        '"ARU HOME SOLUTIONS" <reports@alterainterior.com>',
       to: recipients,
-      subject: subject || `[Altera Interior] ${reportType} Report - ${period}`,
+      subject: subject || `[ARU HOME SOLUTIONS] ${reportType} Report - ${period}`,
       html,
       attachments,
     });
@@ -179,7 +179,7 @@ const sendPayslipEmail = async ({
   const html = `
     <div style="font-family: 'Segoe UI', Arial, sans-serif; padding: 24px; max-width: 650px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e5e5; border-radius: 12px;">
       <div style="text-align: center; border-bottom: 2px solid #7A131A; padding-bottom: 16px; margin-bottom: 20px;">
-        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ALTERA INTERIOR</h1>
+        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ARU HOME SOLUTIONS</h1>
         <p style="color: #666666; margin: 4px 0 0 0; font-size: 13px;">The Modern Home Maker • Employee Payroll</p>
       </div>
 
@@ -215,7 +215,7 @@ const sendPayslipEmail = async ({
 
       <hr style="border: none; border-top: 1px solid #eeeeee; margin: 24px 0 16px 0;" />
       <p style="font-size: 11px; color: #999999; text-align: center; margin: 0;">
-        © ${new Date().getFullYear()} Altera Interior. All rights reserved. Generated automatically via Altera Payroll System.
+        © ${new Date().getFullYear()} ARU HOME SOLUTIONS. All rights reserved. Generated automatically via ARU HOME SOLUTIONS Payroll System.
       </p>
     </div>
   `;
@@ -226,7 +226,7 @@ const sendPayslipEmail = async ({
         process.env.EMAIL_FROM ||
         '"Altera Payroll" <payroll@alterainterior.com>',
       to: recipients,
-      subject: `[Altera Interior] Payslip for ${month} - ${employeeName}`,
+      subject: `[ARU HOME SOLUTIONS] Payslip for ${month} - ${employeeName}`,
       html,
       attachments,
     });
@@ -266,7 +266,7 @@ const sendQuotationEmail = async ({
   const html = `
     <div style="font-family: 'Segoe UI', Arial, sans-serif; padding: 24px; max-width: 680px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e5e5; border-radius: 12px;">
       <div style="text-align: center; border-bottom: 2px solid #7A131A; padding-bottom: 16px; margin-bottom: 20px;">
-        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ALTERA INTERIOR</h1>
+        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ARU HOME SOLUTIONS</h1>
         <p style="color: #666666; margin: 4px 0 0 0; font-size: 13px;">The Modern Home Maker • Interior | Architect | Construction</p>
       </div>
 
@@ -276,7 +276,7 @@ const sendQuotationEmail = async ({
           Dear <strong>${clientName}</strong>,
         </p>
         <p style="color: #555555; font-size: 14px; line-height: 1.6; margin-top: 8px;">
-          ${message ? message.replace(/\n/g, "<br/>") : "Thank you for choosing Altera Interior for your project. Please find attached the itemized quotation proposal for " + (projectTitle || "your interior project") + ". We have detailed all room-wise work items, material specifications, and payment milestones."}
+          ${message ? message.replace(/\n/g, "<br/>") : "Thank you for choosing ARU HOME SOLUTIONS for your project. Please find attached the itemized quotation proposal for " + (projectTitle || "your interior project") + ". We have detailed all room-wise work items, material specifications, and payment milestones."}
         </p>
       </div>
 
@@ -312,7 +312,7 @@ const sendQuotationEmail = async ({
 
       <hr style="border: none; border-top: 1px solid #eeeeee; margin: 24px 0 16px 0;" />
       <p style="font-size: 11px; color: #94A3B8; text-align: center; margin: 0;">
-        © ${new Date().getFullYear()} Altera Interior. All rights reserved. Automated quotation notification.
+        © ${new Date().getFullYear()} ARU HOME SOLUTIONS. All rights reserved. Automated quotation notification.
       </p>
     </div>
   `;
@@ -321,10 +321,10 @@ const sendQuotationEmail = async ({
     const result = await _send({
       from:
         process.env.EMAIL_FROM ||
-        '"Altera Interior" <quotations@alterainterior.com>',
+        '"ARU HOME SOLUTIONS" <quotations@alterainterior.com>',
       to: recipients,
       cc: ccRecipients,
-      subject: `[Altera Interior] Quotation ${quotationNumber} - ${projectTitle || "Interior Proposal"}`,
+      subject: `[ARU HOME SOLUTIONS] Quotation ${quotationNumber} - ${projectTitle || "Interior Proposal"}`,
       html,
       attachments,
     });
@@ -348,7 +348,7 @@ const sendPasswordResetOtp = async (to, otp) => {
   const html = `
     <div style="font-family: 'Segoe UI', Arial, sans-serif; padding: 24px; max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;">
       <div style="text-align: center; border-bottom: 2px solid #7A131A; padding-bottom: 16px; margin-bottom: 20px;">
-        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ALTERA INTERIOR</h1>
+        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ARU HOME SOLUTIONS</h1>
         <p style="color: #666666; margin: 4px 0 0 0; font-size: 13px;">Password Recovery Verification</p>
       </div>
       <h2 style="color: #111111; font-size: 18px; margin-bottom: 12px; text-align: center;">Your Password Reset Code</h2>
@@ -370,7 +370,7 @@ const sendPasswordResetOtp = async (to, otp) => {
     const result = await _send({
       from:
         process.env.EMAIL_FROM ||
-        '"Altera Interior" <onboarding@resend.dev>',
+        '"ARU HOME SOLUTIONS" <onboarding@resend.dev>',
       to,
       subject: "Your Password Reset Verification Code",
       html,
@@ -395,7 +395,7 @@ const sendPasswordResetConfirmation = async (to, name) => {
   const html = `
     <div style="font-family: 'Segoe UI', Arial, sans-serif; padding: 24px; max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e5e5; border-radius: 12px;">
       <div style="text-align: center; border-bottom: 2px solid #7A131A; padding-bottom: 16px; margin-bottom: 20px;">
-        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ALTERA INTERIOR</h1>
+        <h1 style="color: #7A131A; margin: 0; font-size: 24px; letter-spacing: 1px;">ARU HOME SOLUTIONS</h1>
         <p style="color: #666666; margin: 4px 0 0 0; font-size: 13px;">Security Notification</p>
       </div>
       <h2 style="color: #111111; font-size: 18px; margin-bottom: 12px; text-align: center;">Password Changed Successfully</h2>
@@ -414,7 +414,7 @@ const sendPasswordResetConfirmation = async (to, name) => {
       </p>
       <hr style="border: none; border-top: 1px solid #eeeeee; margin: 24px 0 16px 0;" />
       <p style="font-size: 11px; color: #999999; text-align: center; margin: 0;">
-        © ${new Date().getFullYear()} Altera Interior. All rights reserved.
+        © ${new Date().getFullYear()} ARU HOME SOLUTIONS. All rights reserved.
       </p>
     </div>
   `;
@@ -423,7 +423,7 @@ const sendPasswordResetConfirmation = async (to, name) => {
     const result = await _send({
       from:
         process.env.EMAIL_FROM ||
-        '"Altera Interior" <noreply@alterainterior.com>',
+        '"ARU HOME SOLUTIONS" <noreply@alterainterior.com>',
       to,
       subject: "Security Alert: Password Changed Successfully",
       html,
@@ -459,7 +459,7 @@ const sendOfferLetterEmail = async ({
   const html = `
     <div style="font-family: Arial, sans-serif; padding: 24px; max-width: 650px; margin: 0 auto; border: 1px solid #E2E8F0; border-radius: 12px; background-color: #FFFFFF;">
       <div style="text-align: center; margin-bottom: 24px;">
-        <img src="${COMPANY_LOGO_DATA_URL}" alt="Altera Interior Logo" style="height: 52px; width: auto; max-width: 270px; margin-bottom: 8px;" />
+        <img src="${COMPANY_LOGO_DATA_URL}" alt="ARU HOME SOLUTIONS Logo" style="height: 52px; width: auto; max-width: 270px; margin-bottom: 8px;" />
         <p style="color: #64748B; font-size: 13px; margin: 0; text-transform: uppercase; letter-spacing: 1px;">Official Employment Offer</p>
       </div>
 
@@ -468,7 +468,7 @@ const sendOfferLetterEmail = async ({
       </p>
 
       <p style="font-size: 15px; color: #334155; line-height: 1.6;">
-        We are delighted to offer you the position of <strong>${designation}</strong> at <strong>Altera Interior</strong>!
+        We are delighted to offer you the position of <strong>${designation}</strong> at <strong>ARU HOME SOLUTIONS</strong>!
         Your expected joining date is <strong>${joiningDate}</strong>.
       </p>
 
@@ -497,7 +497,7 @@ const sendOfferLetterEmail = async ({
 
       <hr style="border: none; border-top: 1px solid #E2E8F0; margin: 28px 0 16px 0;" />
       <p style="font-size: 12px; color: #94A3B8; text-align: center; margin: 0;">
-        © ${new Date().getFullYear()} Altera Interior. All rights reserved.
+        © ${new Date().getFullYear()} ARU HOME SOLUTIONS. All rights reserved.
       </p>
     </div>
   `;
@@ -506,7 +506,7 @@ const sendOfferLetterEmail = async ({
     const result = await _send({
       from: process.env.EMAIL_FROM || '"Altera HR" <hr@alterainterior.com>',
       to,
-      subject: `Employment Offer Letter (${offerLetterNumber}) - Altera Interior`,
+      subject: `Employment Offer Letter (${offerLetterNumber}) - ARU HOME SOLUTIONS`,
       html,
       attachments,
     });

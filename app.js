@@ -11,11 +11,12 @@ const app = express();
 // ── Allowed CORS origins ──────────────────────────────────────────────────────
 const ALLOWED_ORIGINS = [
   "http://localhost:5173",
+  "http://localhost:5174",
   "http://localhost:3000",
   "http://localhost:5001",
-  "https://alteraadmin.vercel.app",
-  "https://alteraadmin-git-main-altera2976-design.vercel.app",
-  ...(process.env.ADMIN_WEB_URL ? [process.env.ADMIN_WEB_URL.replace(/\/$/, "")] : []),
+  ...(process.env.ADMIN_WEB_URL
+    ? [process.env.ADMIN_WEB_URL.replace(/\/$/, "")]
+    : []),
 ];
 
 const corsOptions = {
@@ -31,7 +32,15 @@ const corsOptions = {
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept", "Cache-Control", "Pragma", "X-Custom-Header"],
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "X-Requested-With",
+    "Accept",
+    "Cache-Control",
+    "Pragma",
+    "X-Custom-Header",
+  ],
   optionsSuccessStatus: 200,
 };
 
@@ -45,8 +54,10 @@ app.use((req, res, next) => {
   console.log(
     `📡 [${new Date().toLocaleTimeString()}] ${req.method} ${req.originalUrl}`,
   );
-  res.on('finish', () => {
-    console.log(`✅ [${new Date().toLocaleTimeString()}] ${req.method} ${req.originalUrl} -> ${res.statusCode}`);
+  res.on("finish", () => {
+    console.log(
+      `✅ [${new Date().toLocaleTimeString()}] ${req.method} ${req.originalUrl} -> ${res.statusCode}`,
+    );
   });
   next();
 });
@@ -66,7 +77,10 @@ app.use("/uploads", (req, res) => {
     message: `Uploaded file not found on server storage: ${req.originalUrl}`,
   });
 });
-app.use("/hardware-accessories", express.static(path.join(__dirname, "public/hardware-accessories")));
+app.use(
+  "/hardware-accessories",
+  express.static(path.join(__dirname, "public/hardware-accessories")),
+);
 app.use(express.static(path.join(__dirname, "public")));
 
 // ── Body parsers ─────────────────────────────────────────────────────────────
@@ -93,52 +107,25 @@ app.use((req, res, next) => {
 });
 app.use(express.urlencoded({ extended: true, limit: `${MAX_FILE_SIZE_MB}mb` }));
 
-
 // ── Global rate limiting (backstop — specific limits applied per-route) ───────
 app.use(generalLimiter);
 
-// ── Routes ───────────────────────────────────────────────────────────────────
+// ── Routes (PostgreSQL + Prisma) ──────────────────────────────────────────────
 app.use("/api/health", require("./src/routes/health"));
-app.use("/api/auth", require("./src/routes/auth"));
-app.use("/api/employees", require("./src/routes/employees"));
-app.use("/api/employee", require("./src/routes/employees"));
-app.use("/api/users", require("./src/routes/employees"));
-app.use("/api/attendance", require("./src/routes/attendanceRoutes"));
-app.use("/api/payroll", require("./src/routes/payrollRoutes"));
-app.use("/api/locations", require("./src/routes/locationRoutes"));
-app.use("/api/projects", require("./src/routes/projectRoutes"));
-app.use("/api/tasks", require("./src/routes/taskRoutes"));
-app.use("/api/issues", require("./src/routes/issueRoutes"));
-app.use("/api/audit-logs", require("./src/routes/auditRoutes"));
-app.use("/api/notifications", require("./src/routes/notificationRoutes"));
-app.use("/api/clients", require("./src/routes/clientRoutes"));
-app.use("/api/dashboard", require("./src/routes/dashboardRoutes"));
-app.use("/api/reports", require("./src/routes/reportRoutes"));
-app.use("/api/trips", require("./src/routes/tripRoutes"));
-app.use("/api/bike-tracking", require("./src/routes/bikeTrackingRoutes"));
-app.use(
-  "/api/attendance/bike-tracking",
-  require("./src/routes/bikeTrackingRoutes"),
-);
-app.use("/api/bike", require("./src/routes/bikeTrackingRoutes"));
-
-app.use("/api/quotations", require("./src/routes/quotationRoutes"));
-app.use("/api/quotation", require("./src/routes/quotationRoutes"));
-app.use("/api/offer-letters", require("./src/routes/offerLetterRoutes"));
-app.use("/api/offerletters", require("./src/routes/offerLetterRoutes"));
-app.use("/api/offer_letters", require("./src/routes/offerLetterRoutes"));
-app.use("/api/offer-letter", require("./src/routes/offerLetterRoutes"));
-app.use("/api/offerletter", require("./src/routes/offerLetterRoutes"));
-app.use("/api/settings", require("./src/routes/settingRoutes"));
-app.use("/api/app-config", require("./src/routes/appConfigRoutes"));
-app.use("/api/crm", require("./src/routes/crmRoutes"));
-app.use("/api/webhooks/meta", require("./src/routes/metaWebhookRoutes"));
-app.use("/api/finance", require("./src/routes/financeRoutes"));
-app.use("/api/transactions", require("./src/routes/transactionRoutes"));
-app.use("/api/execution", require("./src/routes/projectExecutionRoutes"));
-app.use("/api/files", require("./src/routes/fileRoutes"));
-app.use("/api/festivals", require("./src/routes/festivalRoutes"));
-
+app.use("/api/auth", require("./src/routes/prisma/authRoutes"));
+app.use("/api/admin", require("./src/routes/prisma/adminRoutes"));
+app.use("/api/sites", require("./src/routes/prisma/siteRoutes"));
+app.use("/api/offer-letters", require("./src/routes/prisma/offerLetterRoutes"));
+app.use("/api/webhooks/meta", require("./src/routes/prisma/metaWebhookRoutes"));
+app.use("/api", require("./src/routes/prisma/adminRoutes"));
+app.use("/api/crm", require("./src/routes/prisma/crmRoutes"));
+app.use("/api", require("./src/routes/prisma/hrRoutes"));
+app.use("/api", require("./src/routes/prisma/crmRoutes"));
+app.use("/api", require("./src/routes/prisma/projectRoutes"));
+app.use("/api", require("./src/routes/prisma/financeRoutes"));
+app.use("/api", require("./src/routes/prisma/dashboardRoutes"));
+app.get("/api/app-config", (_req, res) => res.json({ success: true, data: { modules: [] } }));
+app.get("/api/settings", (_req, res) => res.json({ success: true, data: {} }));
 
 // ── 404 handler ──────────────────────────────────────────────────────────────
 app.use((req, res) => {
