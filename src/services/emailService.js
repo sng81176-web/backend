@@ -6,7 +6,7 @@
  *
  * Required env vars:
  *   RESEND_API_KEY  — from https://resend.com/api-keys
- *   EMAIL_FROM      — e.g. "ARU HOME SOLUTIONS <noreply@alterainterior.com>"
+ *   EMAIL_FROM      — e.g. "ARU HOME SOLUTIONS <care@aruhomesolutions.com>"
  *                     (domain must be verified in Resend dashboard)
  *                     For initial testing use: "onboarding@resend.dev"
  */
@@ -140,7 +140,7 @@ const sendReportEmail = async ({
     const result = await _send({
       from:
         process.env.EMAIL_FROM ||
-        '"ARU HOME SOLUTIONS" <reports@alterainterior.com>',
+        '"ARU HOME SOLUTIONS" <care@aruhomesolutions.com>',
       to: recipients,
       subject: subject || `[ARU HOME SOLUTIONS] ${reportType} Report - ${period}`,
       html,
@@ -224,7 +224,7 @@ const sendPayslipEmail = async ({
     const result = await _send({
       from:
         process.env.EMAIL_FROM ||
-        '"Altera Payroll" <payroll@alterainterior.com>',
+        '"ARU HOME SOLUTIONS Payroll" <care@aruhomesolutions.com>',
       to: recipients,
       subject: `[ARU HOME SOLUTIONS] Payslip for ${month} - ${employeeName}`,
       html,
@@ -321,7 +321,7 @@ const sendQuotationEmail = async ({
     const result = await _send({
       from:
         process.env.EMAIL_FROM ||
-        '"ARU HOME SOLUTIONS" <quotations@alterainterior.com>',
+        '"ARU HOME SOLUTIONS" <care@aruhomesolutions.com>',
       to: recipients,
       cc: ccRecipients,
       subject: `[ARU HOME SOLUTIONS] Quotation ${quotationNumber} - ${projectTitle || "Interior Proposal"}`,
@@ -423,7 +423,7 @@ const sendPasswordResetConfirmation = async (to, name) => {
     const result = await _send({
       from:
         process.env.EMAIL_FROM ||
-        '"ARU HOME SOLUTIONS" <noreply@alterainterior.com>',
+        '"ARU HOME SOLUTIONS" <care@aruhomesolutions.com>',
       to,
       subject: "Security Alert: Password Changed Successfully",
       html,
@@ -504,7 +504,7 @@ const sendOfferLetterEmail = async ({
 
   try {
     const result = await _send({
-      from: process.env.EMAIL_FROM || '"Altera HR" <hr@alterainterior.com>',
+      from: process.env.EMAIL_FROM || '"ARU HOME SOLUTIONS HR" <care@aruhomesolutions.com>',
       to,
       subject: `Employment Offer Letter (${offerLetterNumber}) - ARU HOME SOLUTIONS`,
       html,

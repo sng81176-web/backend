@@ -14,8 +14,12 @@ const ALLOWED_ORIGINS = [
   "http://localhost:5174",
   "http://localhost:3000",
   "http://localhost:5001",
+  "https://frontenddashbord.vercel.app",
   ...(process.env.ADMIN_WEB_URL
     ? [process.env.ADMIN_WEB_URL.replace(/\/$/, "")]
+    : []),
+  ...(process.env.FRONTEND_URL
+    ? [process.env.FRONTEND_URL.replace(/\/$/, "")]
     : []),
 ];
 
