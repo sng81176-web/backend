@@ -31,14 +31,18 @@ enum LeadStatus {
   NEW
   CONTACTED
   QUALIFIED
+  NOT_QUALIFIED
   CONSULTATION
   SITE_VISIT
   DESIGN
+  FLOOR_PLAN_UPDATED
   QUOTATION
+  BOQ_SHARED
   PROPOSAL_SENT
   NEGOTIATION
   APPROVED
   CONVERTED
+  WON
   NOT_CONVERTED
   LOST
 }
@@ -287,7 +291,16 @@ model Lead {
   propertyType    String?            @map("property_type") @db.VarChar(80)
   location        String?            @db.VarChar(150)
   projectScope    String?            @map("project_scope") @db.VarChar(150)
-  estimatedBudget Decimal?           @map("estimated_budget") @db.Decimal(12, 2)
+  estimatedBudget      Decimal?           @map("estimated_budget") @db.Decimal(12, 2)
+  finalValue           Decimal?           @map("final_value") @db.Decimal(12, 2)
+  floorPlanUrl         String?            @map("floor_plan_url")
+  floorPlanName        String?            @map("floor_plan_name") @db.VarChar(200)
+  presentationUrl      String?            @map("presentation_url")
+  presentationName     String?            @map("presentation_name") @db.VarChar(200)
+  presentationNotes    String?            @map("presentation_notes")
+  presentationSharedAt DateTime?          @map("presentation_shared_at")
+  wonAt                DateTime?          @map("won_at")
+  lostAt               DateTime?          @map("lost_at")
   status          LeadStatus         @default(NEW)
   priority        PriorityLevel      @default(MEDIUM)
   sourceId        String?            @map("source_id") @db.Uuid

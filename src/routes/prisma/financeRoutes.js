@@ -112,6 +112,27 @@ router.post("/quotations", async (req, res, next) => {
       },
       include: { items: true, history: true, customer: true },
     });
+
+    if (req.body.leadId) {
+      const targetLead = await prisma.lead.findFirst({ where: { id: req.body.leadId, deletedAt: null } });
+      if (targetLead && ["NEW", "QUALIFIED", "FLOOR_PLAN_UPDATED"].includes(targetLead.status)) {
+        await prisma.lead.update({
+          where: { id: targetLead.id },
+          data: {
+            status: "BOQ_SHARED",
+            stageHistory: {
+              create: {
+                fromStage: targetLead.status,
+                toStage: "BOQ_SHARED",
+                changedBy: req.user?.name || req.user?.email || "Admin",
+                notes: `BOQ ${quoteNumber} created`,
+              },
+            },
+          },
+        });
+      }
+    }
+
     const serialized = serializeQuotation(created);
     res.status(201).json({ success: true, data: serialized, quotation: serialized });
   } catch (err) {

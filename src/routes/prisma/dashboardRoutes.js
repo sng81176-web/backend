@@ -107,6 +107,87 @@ router.get("/reports/summary", requireRoles("ADMIN", "HR", "MANAGER", "ACCOUNTAN
   }
 });
 
+router.get("/reports/details", requireRoles("ADMIN", "HR", "MANAGER", "ACCOUNTANT"), async (req, res, next) => {
+  try {
+    const type = String(req.query.type || "sales_funnel").toLowerCase();
+    const range = String(req.query.range || "month").toLowerCase();
+    const now = new Date();
+    const startDate = req.query.startDate ? new Date(req.query.startDate) : new Date(now);
+    if (!req.query.startDate) {
+      if (range === "quarter") startDate.setMonth(now.getMonth() - 3);
+      else if (range === "year") startDate.setFullYear(now.getFullYear() - 1);
+      else startDate.setMonth(now.getMonth() - 1);
+    }
+
+    if (type === "sales_funnel" || type === "crm") {
+      const leads = await prisma.lead.findMany({
+        where: { deletedAt: null, createdAt: { gte: startDate } },
+        orderBy: { createdAt: "desc" },
+        include: { quotations: { where: { deletedAt: null } } },
+      });
+      const records = leads.map((l) => ({
+        "Lead ID": l.leadNumber || l.id,
+        Name: l.fullName,
+        Phone: l.phone,
+        Property: l.propertyName || "—",
+        Stage: l.status,
+        "Estimated Value": `₹${Number(l.estimatedBudget || 0).toLocaleString("en-IN")}`,
+        "Final Value": l.finalValue ? `₹${Number(l.finalValue).toLocaleString("en-IN")}` : "—",
+      }));
+      return res.json({ success: true, data: records, reports: records });
+    }
+
+    if (type === "quotation") {
+      const quotes = await prisma.quotation.findMany({
+        where: { deletedAt: null, createdAt: { gte: startDate } },
+        orderBy: { createdAt: "desc" },
+        include: { customer: true },
+      });
+      const records = quotes.map((q) => ({
+        "Quote No": q.quoteNumber,
+        Title: q.title,
+        Customer: q.customer?.fullName || "—",
+        Status: q.status,
+        "Grand Total": `₹${Number(q.grandTotal || 0).toLocaleString("en-IN")}`,
+        Date: q.createdAt.toISOString().split("T")[0],
+      }));
+      return res.json({ success: true, data: records, reports: records });
+    }
+
+    if (type === "offer_letter") {
+      const offers = await prisma.offerLetter.findMany({
+        where: { deletedAt: null, createdAt: { gte: startDate } },
+        orderBy: { createdAt: "desc" },
+      });
+      const records = offers.map((o) => ({
+        "Offer No": o.offerLetterNumber,
+        Candidate: o.candidateName,
+        Designation: o.designation,
+        Salary: `₹${Number(o.monthlySalary || 0).toLocaleString("en-IN")}`,
+        Status: o.status,
+      }));
+      return res.json({ success: true, data: records, reports: records });
+    }
+
+    const att = await prisma.attendance.findMany({
+      where: { date: { gte: startDate } },
+      orderBy: { date: "desc" },
+      take: 100,
+      include: { employee: { select: { fullName: true, employeeCode: true } } },
+    });
+    const records = att.map((a) => ({
+      "Emp ID": a.employee?.employeeCode || "—",
+      Employee: a.employee?.fullName || "—",
+      Date: a.date.toISOString().split("T")[0],
+      Status: a.status,
+      Hours: Number(a.workingHours || 0),
+    }));
+    res.json({ success: true, data: records, reports: records });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get("/notifications", async (req, res, next) => {
   try {
     const list = await prisma.notification.findMany({

@@ -119,6 +119,7 @@ app.use("/api/health", require("./src/routes/health"));
 app.use("/api/auth", require("./src/routes/prisma/authRoutes"));
 app.use("/api/admin", require("./src/routes/prisma/adminRoutes"));
 app.use("/api/sites", require("./src/routes/prisma/siteRoutes"));
+app.use("/api/sales-funnel", require("./src/routes/prisma/salesFunnelRoutes"));
 app.use("/api/offer-letters", require("./src/routes/prisma/offerLetterRoutes"));
 app.use("/api/webhooks/meta", require("./src/routes/prisma/metaWebhookRoutes"));
 app.use("/api", require("./src/routes/prisma/adminRoutes"));

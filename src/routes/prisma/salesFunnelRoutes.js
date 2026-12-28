@@ -1,0 +1,601 @@
+const express = require("express");
+const fs = require("fs");
+const path = require("path");
+const multer = require("multer");
+const { Prisma } = require("@prisma/client");
+const prisma = require("../../config/prisma");
+const { requireAuth, requireRoles } = require("../../middleware/rbac");
+const { logAudit } = require("../../utils/auditLogger");
+
+const router = express.Router();
+router.use(requireAuth);
+
+const uploadDir = path.join(process.cwd(), "uploads", "sales-funnel");
+if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadDir),
+  filename: (_req, file, cb) => {
+    const safe = `${Date.now()}-${Math.round(Math.random() * 1e6)}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    cb(null, safe);
+  },
+});
+
+const floorPlanUpload = multer({
+  storage,
+  limits: { fileSize: 20 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if ([".pdf", ".jpg", ".jpeg", ".png"].includes(ext)) return cb(null, true);
+    cb(new Error("Floor plan must be PDF, JPG, JPEG, or PNG."));
+  },
+});
+
+const presentationUpload = multer({
+  storage,
+  limits: { fileSize: 30 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if ([".pdf", ".ppt", ".pptx"].includes(ext)) return cb(null, true);
+    cb(new Error("Presentation must be PDF, PPT, or PPTX."));
+  },
+});
+
+const FUNNEL_STAGES = [
+  "NEW",
+  "QUALIFIED",
+  "NOT_QUALIFIED",
+  "FLOOR_PLAN_UPDATED",
+  "BOQ_SHARED",
+  "NEGOTIATION",
+  "WON",
+  "LOST",
+];
+
+function parseMoney(val) {
+  if (val === "" || val === null || val === undefined) return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return new Prisma.Decimal(n.toFixed(2));
+}
+
+function serializeLead(l) {
+  if (!l) return null;
+  const quotations = Array.isArray(l.quotations)
+    ? l.quotations.map((q) => ({
+        ...q,
+        _id: q.id,
+        quotationNumber: q.quoteNumber,
+        projectTitle: q.title,
+        grandTotal: Number(q.grandTotal || 0),
+        subtotal: Number(q.subtotal || 0),
+      }))
+    : [];
+  const latestBoq = quotations[0] || null;
+  return {
+    ...l,
+    _id: l.id,
+    leadId: l.leadNumber || l.id,
+    name: l.fullName,
+    propertyDetails: l.propertyName || l.address || l.location || "",
+    requirement: l.projectScope || l.notes || "",
+    estimatedValue: l.estimatedBudget !== null && l.estimatedBudget !== undefined ? Number(l.estimatedBudget) : 0,
+    estimatedBudget: l.estimatedBudget !== null && l.estimatedBudget !== undefined ? Number(l.estimatedBudget) : null,
+    finalValue: l.finalValue !== null && l.finalValue !== undefined ? Number(l.finalValue) : null,
+    quotations,
+    boqDetails: latestBoq
+      ? {
+          id: latestBoq.id,
+          quoteNumber: latestBoq.quoteNumber,
+          title: latestBoq.title,
+          amount: latestBoq.grandTotal,
+          status: latestBoq.status,
+          createdAt: latestBoq.createdAt,
+        }
+      : null,
+    presentationDetails:
+      l.presentationUrl || l.presentationName || l.presentationNotes
+        ? {
+            url: l.presentationUrl,
+            name: l.presentationName,
+            notes: l.presentationNotes,
+            sharedAt: l.presentationSharedAt,
+          }
+        : null,
+  };
+}
+
+// ── 1. Get All Leads + 8-Stage Counts ────────────────────────────────────────
+router.get("/leads", async (req, res, next) => {
+  try {
+    const stage = (req.query.stage || "").trim().toUpperCase();
+    const search = (req.query.search || "").trim();
+    const startDate = req.query.startDate ? new Date(req.query.startDate) : null;
+    const endDate = req.query.endDate ? new Date(req.query.endDate) : null;
+    if (endDate) endDate.setHours(23, 59, 59, 999);
+
+    const dateFilter =
+      startDate || endDate
+        ? {
+            createdAt: {
+              ...(startDate ? { gte: startDate } : {}),
+              ...(endDate ? { lte: endDate } : {}),
+            },
+          }
+        : {};
+
+    const where = {
+      deletedAt: null,
+      ...dateFilter,
+      ...(stage && FUNNEL_STAGES.includes(stage) ? { status: stage } : {}),
+      ...(search
+        ? {
+            OR: [
+              { fullName: { contains: search, mode: "insensitive" } },
+              { phone: { contains: search, mode: "insensitive" } },
+              { email: { contains: search, mode: "insensitive" } },
+              { propertyName: { contains: search, mode: "insensitive" } },
+              { leadNumber: { contains: search, mode: "insensitive" } },
+            ],
+          }
+        : {}),
+    };
+
+    const [leads, grouped] = await Promise.all([
+      prisma.lead.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        include: {
+          customer: true,
+          quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
+          stageHistory: { orderBy: { createdAt: "desc" }, take: 10 },
+        },
+      }),
+      prisma.lead.groupBy({
+        by: ["status"],
+        where: { deletedAt: null, ...dateFilter },
+        _count: { id: true },
+      }),
+    ]);
+
+    const stageCounts = {};
+    for (const s of FUNNEL_STAGES) stageCounts[s] = 0;
+    for (const g of grouped) {
+      if (stageCounts[g.status] !== undefined) stageCounts[g.status] = g._count.id;
+    }
+
+    const serialized = leads.map(serializeLead);
+    res.json({ success: true, data: serialized, leads: serialized, stageCounts });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 2. Stage-Specific Fetch Endpoints ────────────────────────────────────────
+async function handleStageFetch(stage, res, next) {
+  try {
+    if (!FUNNEL_STAGES.includes(stage)) {
+      return res.status(400).json({ success: false, message: "Invalid sales funnel stage." });
+    }
+    const leads = await prisma.lead.findMany({
+      where: { deletedAt: null, status: stage },
+      orderBy: { createdAt: "desc" },
+      include: {
+        customer: true,
+        quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
+      },
+    });
+    const serialized = leads.map(serializeLead);
+    res.json({ success: true, data: serialized, leads: serialized });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/new-leads", (_req, res, next) => handleStageFetch("NEW", res, next));
+router.get("/qualified", (_req, res, next) => handleStageFetch("QUALIFIED", res, next));
+router.get("/not-qualified", (_req, res, next) => handleStageFetch("NOT_QUALIFIED", res, next));
+router.get("/floor-plan-updated", (_req, res, next) => handleStageFetch("FLOOR_PLAN_UPDATED", res, next));
+router.get("/boq-shared", (_req, res, next) => handleStageFetch("BOQ_SHARED", res, next));
+router.get("/negotiation", (_req, res, next) => handleStageFetch("NEGOTIATION", res, next));
+router.get("/won", (_req, res, next) => handleStageFetch("WON", res, next));
+router.get("/lost", (_req, res, next) => handleStageFetch("LOST", res, next));
+
+router.get("/leads/stage/:stage", async (req, res, next) => {
+  const stage = String(req.params.stage || "").toUpperCase();
+  return handleStageFetch(stage, res, next);
+});
+
+// ── 3. Sales Funnel Reports ──────────────────────────────────────────────────
+router.get("/reports", async (req, res, next) => {
+  try {
+    const startDate = req.query.startDate ? new Date(req.query.startDate) : null;
+    const endDate = req.query.endDate ? new Date(req.query.endDate) : null;
+    if (endDate) endDate.setHours(23, 59, 59, 999);
+
+    const where = {
+      deletedAt: null,
+      ...(startDate || endDate
+        ? {
+            createdAt: {
+              ...(startDate ? { gte: startDate } : {}),
+              ...(endDate ? { lte: endDate } : {}),
+            },
+          }
+        : {}),
+    };
+
+    const leads = await prisma.lead.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      include: { quotations: { where: { deletedAt: null } } },
+    });
+
+    const summary = {
+      totalLeads: leads.length,
+      newLeads: leads.filter((l) => l.status === "NEW").length,
+      qualifiedLeads: leads.filter((l) => l.status === "QUALIFIED").length,
+      notQualifiedLeads: leads.filter((l) => l.status === "NOT_QUALIFIED").length,
+      floorPlansUploaded: leads.filter((l) => Boolean(l.floorPlanUrl) || l.status === "FLOOR_PLAN_UPDATED").length,
+      boqsCreated: leads.filter((l) => (l.quotations && l.quotations.length > 0) || l.status === "BOQ_SHARED").length,
+      presentationsShared: leads.filter((l) => Boolean(l.presentationSharedAt || l.presentationUrl)).length,
+      negotiationLeads: leads.filter((l) => l.status === "NEGOTIATION").length,
+      wonLeads: leads.filter((l) => l.status === "WON").length,
+      lostLeads: leads.filter((l) => l.status === "LOST").length,
+      totalBusinessValue: leads
+        .filter((l) => l.status === "WON")
+        .reduce((sum, l) => sum + Number(l.finalValue ?? l.estimatedBudget ?? 0), 0),
+    };
+
+    const records = leads.map((l) => ({
+      "Lead ID": l.leadNumber || l.id,
+      "Lead Name": l.fullName,
+      Phone: l.phone,
+      Email: l.email || "",
+      Property: l.propertyName || "",
+      Requirement: l.projectScope || "",
+      Stage: l.status,
+      "Estimated Value": Number(l.estimatedBudget || 0),
+      "Final Value": Number(l.finalValue || 0),
+      "Created Date": l.createdAt.toISOString().split("T")[0],
+    }));
+
+    res.json({ success: true, data: summary, summary, records });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 4. Get Single Lead By ID ─────────────────────────────────────────────────
+router.get("/leads/:id", async (req, res, next) => {
+  try {
+    const lead = await prisma.lead.findFirst({
+      where: { id: req.params.id, deletedAt: null },
+      include: {
+        customer: true,
+        quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
+        stageHistory: { orderBy: { createdAt: "desc" } },
+      },
+    });
+    if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
+    const serialized = serializeLead(lead);
+    res.json({ success: true, data: serialized, lead: serialized });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 5. Create New Lead ───────────────────────────────────────────────────────
+router.post("/leads", async (req, res, next) => {
+  try {
+    const fullName = (req.body.name || req.body.fullName || "").trim();
+    const phone = (req.body.phone || "").trim();
+    if (!fullName || !phone) {
+      return res.status(400).json({ success: false, message: "Lead name and phone number are required." });
+    }
+
+    const count = await prisma.lead.count();
+    const leadNumber = `LD-${String(count + 1).padStart(4, "0")}`;
+
+    const created = await prisma.lead.create({
+      data: {
+        leadNumber,
+        fullName,
+        phone,
+        email: (req.body.email || "").trim() || null,
+        propertyName: (req.body.propertyDetails || req.body.propertyName || "").trim() || null,
+        projectScope: (req.body.requirement || req.body.projectScope || "").trim() || null,
+        estimatedBudget: parseMoney(req.body.estimatedValue ?? req.body.estimatedBudget),
+        status: "NEW",
+        createdByName: req.user?.name || req.user?.email || "Admin",
+        stageHistory: {
+          create: {
+            fromStage: null,
+            toStage: "NEW",
+            changedBy: req.user?.name || req.user?.email || "Admin",
+            notes: "New lead created in Sales Funnel",
+          },
+        },
+      },
+      include: { customer: true, quotations: true },
+    });
+
+    await logAudit({ userId: req.user.id, action: "CREATE_FUNNEL_LEAD", entityType: "Lead", entityId: created.id });
+    const serialized = serializeLead(created);
+    res.status(201).json({ success: true, data: serialized, lead: serialized });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 6. Update Lead ───────────────────────────────────────────────────────────
+router.put("/leads/:id", async (req, res, next) => {
+  try {
+    const existing = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
+
+    const data = {};
+    if (req.body.name !== undefined || req.body.fullName !== undefined) {
+      data.fullName = (req.body.name || req.body.fullName || existing.fullName).trim();
+    }
+    if (req.body.phone !== undefined) data.phone = req.body.phone.trim();
+    if (req.body.email !== undefined) data.email = (req.body.email || "").trim() || null;
+    if (req.body.propertyDetails !== undefined || req.body.propertyName !== undefined) {
+      data.propertyName = (req.body.propertyDetails ?? req.body.propertyName ?? "").trim() || null;
+    }
+    if (req.body.requirement !== undefined || req.body.projectScope !== undefined) {
+      data.projectScope = (req.body.requirement ?? req.body.projectScope ?? "").trim() || null;
+    }
+    if (req.body.estimatedValue !== undefined || req.body.estimatedBudget !== undefined) {
+      data.estimatedBudget = parseMoney(req.body.estimatedValue ?? req.body.estimatedBudget);
+    }
+    if (req.body.finalValue !== undefined) {
+      data.finalValue = parseMoney(req.body.finalValue);
+    }
+
+    const updated = await prisma.lead.update({
+      where: { id: req.params.id },
+      data,
+      include: { customer: true, quotations: { where: { deletedAt: null } } },
+    });
+    const serialized = serializeLead(updated);
+    res.json({ success: true, data: serialized, lead: serialized });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 7. Delete Lead (Soft Delete) ─────────────────────────────────────────────
+router.delete("/leads/:id", requireRoles("ADMIN", "HR", "MANAGER"), async (req, res, next) => {
+  try {
+    await prisma.lead.update({
+      where: { id: req.params.id },
+      data: { deletedAt: new Date() },
+    });
+    await logAudit({ userId: req.user.id, action: "DELETE_FUNNEL_LEAD", entityType: "Lead", entityId: req.params.id });
+    res.json({ success: true, message: "Lead deleted successfully." });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 8. Update Lead Status (Manual Qualified / Not Qualified / Negotiation / WON / LOST) ──
+router.patch("/leads/:id/status", async (req, res, next) => {
+  try {
+    const nextStatus = String(req.body.status || "").toUpperCase();
+    if (!FUNNEL_STAGES.includes(nextStatus)) {
+      return res.status(400).json({ success: false, message: "Invalid target status." });
+    }
+
+    const existing = await prisma.lead.findFirst({
+      where: { id: req.params.id, deletedAt: null },
+      include: { customer: true },
+    });
+    if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
+
+    const actor = req.user?.name || req.user?.email || "Admin";
+    const updated = await prisma.$transaction(async (tx) => {
+      const updateData = {
+        status: nextStatus,
+        ...(nextStatus === "WON"
+          ? {
+              wonAt: new Date(),
+              convertedAt: new Date(),
+              convertedByName: actor,
+              finalValue: parseMoney(req.body.finalValue ?? existing.finalValue ?? existing.estimatedBudget),
+            }
+          : {}),
+        ...(nextStatus === "LOST" ? { lostAt: new Date() } : {}),
+      };
+
+      // If WON and no Customer linked yet, create Customer automatically for DIP / CRM
+      if (nextStatus === "WON" && !existing.customer) {
+        await tx.customer.create({
+          data: {
+            leadId: existing.id,
+            fullName: existing.fullName,
+            phone: existing.phone,
+            email: existing.email,
+            address: existing.propertyName || existing.address || null,
+            notes: `Converted from Sales Funnel (${existing.leadNumber || existing.id})`,
+          },
+        });
+      }
+
+      const lead = await tx.lead.update({
+        where: { id: existing.id },
+        data: updateData,
+        include: { customer: true, quotations: { where: { deletedAt: null } } },
+      });
+
+      await tx.leadStageHistory.create({
+        data: {
+          leadId: existing.id,
+          fromStage: existing.status,
+          toStage: nextStatus,
+          changedBy: actor,
+          notes: req.body.notes || `Moved from ${existing.status} to ${nextStatus}`,
+        },
+      });
+
+      return lead;
+    });
+
+    await logAudit({ userId: req.user.id, action: `FUNNEL_STAGE_${nextStatus}`, entityType: "Lead", entityId: existing.id });
+    const serialized = serializeLead(updated);
+    res.json({ success: true, data: serialized, lead: serialized });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 9. Upload Floor Plan (Auto-moves QUALIFIED -> FLOOR_PLAN_UPDATED) ────────
+router.post("/leads/:id/floor-plan", floorPlanUpload.single("file"), async (req, res, next) => {
+  try {
+    const existing = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!req.file) return res.status(400).json({ success: false, message: "Floor plan file (PDF, JPG, JPEG, PNG) is required." });
+
+    const fileUrl = `/uploads/sales-funnel/${req.file.filename}`;
+    const actor = req.user?.name || req.user?.email || "Admin";
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const lead = await tx.lead.update({
+        where: { id: existing.id },
+        data: {
+          floorPlanUrl: fileUrl,
+          floorPlanName: req.file.originalname,
+          status: "FLOOR_PLAN_UPDATED",
+        },
+        include: { customer: true, quotations: { where: { deletedAt: null } } },
+      });
+
+      await tx.leadStageHistory.create({
+        data: {
+          leadId: existing.id,
+          fromStage: existing.status,
+          toStage: "FLOOR_PLAN_UPDATED",
+          changedBy: actor,
+          notes: `Floor plan uploaded: ${req.file.originalname}`,
+        },
+      });
+
+      return lead;
+    });
+
+    await logAudit({ userId: req.user.id, action: "UPLOAD_FLOOR_PLAN", entityType: "Lead", entityId: existing.id });
+    const serialized = serializeLead(updated);
+    res.json({ success: true, message: "Floor plan uploaded. Lead moved to Floor Plan Updated.", data: serialized, lead: serialized });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 10. Create / Upload Presentation (PDF, PPT, PPTX) ────────────────────────
+router.post("/leads/:id/presentation", presentationUpload.single("file"), async (req, res, next) => {
+  try {
+    const existing = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
+
+    const fileUrl = req.file ? `/uploads/sales-funnel/${req.file.filename}` : existing.presentationUrl;
+    const fileName = req.file ? req.file.originalname : req.body.presentationName || existing.presentationName || "Presentation Deck";
+
+    const updated = await prisma.lead.update({
+      where: { id: existing.id },
+      data: {
+        presentationUrl: fileUrl,
+        presentationName: fileName,
+        presentationNotes: req.body.presentationNotes !== undefined ? req.body.presentationNotes : existing.presentationNotes,
+      },
+      include: { customer: true, quotations: { where: { deletedAt: null } } },
+    });
+
+    await logAudit({ userId: req.user.id, action: "SAVE_PRESENTATION", entityType: "Lead", entityId: existing.id });
+    const serialized = serializeLead(updated);
+    res.json({ success: true, message: "Presentation saved.", data: serialized, lead: serialized });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 11. Separate BOQ Share & Presentation Share Actions ──────────────────────
+router.post("/leads/:id/share-boq", async (req, res, next) => {
+  try {
+    const lead = await prisma.lead.findFirst({
+      where: { id: req.params.id, deletedAt: null },
+      include: { quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } } },
+    });
+    if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
+
+    const boq = lead.quotations[0];
+    let emailSent = false;
+    if (lead.email && process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+      const nodemailer = require("nodemailer");
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT || 587),
+        secure: Number(process.env.SMTP_PORT) === 465,
+        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+      });
+      await transporter.sendMail({
+        from: process.env.SMTP_FROM || process.env.SMTP_USER,
+        to: lead.email,
+        subject: `[ARU HOME SOLUTIONS] BOQ Proposal ${boq?.quoteNumber || ""} - ${lead.propertyName || lead.fullName}`,
+        text: `Dear ${lead.fullName},\n\nPlease find your BOQ details (${boq?.quoteNumber || "Quotation"} - Amount: ₹${Number(boq?.grandTotal || 0).toLocaleString("en-IN")}) from ARU HOME SOLUTIONS.\n\nRegards,\nARU HOME SOLUTIONS`,
+      });
+      emailSent = true;
+    }
+
+    await logAudit({ userId: req.user.id, action: "SHARE_BOQ", entityType: "Lead", entityId: lead.id });
+    res.json({
+      success: true,
+      emailSent,
+      message: emailSent ? `BOQ shared via email to ${lead.email}.` : "BOQ share recorded (configure SMTP to auto-email).",
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/leads/:id/share-presentation", async (req, res, next) => {
+  try {
+    const lead = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
+
+    let emailSent = false;
+    if (lead.email && process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+      const nodemailer = require("nodemailer");
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT || 587),
+        secure: Number(process.env.SMTP_PORT) === 465,
+        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+      });
+      await transporter.sendMail({
+        from: process.env.SMTP_FROM || process.env.SMTP_USER,
+        to: lead.email,
+        subject: `[ARU HOME SOLUTIONS] Design Presentation - ${lead.propertyName || lead.fullName}`,
+        text: `Dear ${lead.fullName},\n\nPlease review our interior design presentation (${lead.presentationName || "Design Presentation"}) from ARU HOME SOLUTIONS.\n\n${lead.presentationNotes || ""}\n\nRegards,\nARU HOME SOLUTIONS`,
+      });
+      emailSent = true;
+    }
+
+    const updated = await prisma.lead.update({
+      where: { id: lead.id },
+      data: { presentationSharedAt: new Date() },
+      include: { customer: true, quotations: { where: { deletedAt: null } } },
+    });
+
+    await logAudit({ userId: req.user.id, action: "SHARE_PRESENTATION", entityType: "Lead", entityId: lead.id });
+    res.json({
+      success: true,
+      emailSent,
+      message: emailSent ? `Presentation shared via email to ${lead.email}.` : "Presentation marked as shared.",
+      data: serializeLead(updated),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+module.exports = router;
