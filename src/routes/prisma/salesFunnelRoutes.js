@@ -36,8 +36,8 @@ const presentationUpload = multer({
   limits: { fileSize: 30 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname || "").toLowerCase();
-    if ([".pdf", ".ppt", ".pptx"].includes(ext)) return cb(null, true);
-    cb(new Error("Presentation must be PDF, PPT, or PPTX."));
+    if ([".pdf", ".ppt", ".pptx", ".doc", ".docx"].includes(ext)) return cb(null, true);
+    cb(new Error("Presentation must be PDF, PPT, PPTX, DOC, or DOCX."));
   },
 });
 
@@ -592,6 +592,72 @@ router.post("/leads/:id/share-presentation", async (req, res, next) => {
       emailSent,
       message: emailSent ? `Presentation shared via email to ${lead.email}.` : "Presentation marked as shared.",
       data: serializeLead(updated),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 12. Move WON Lead to DIP (Design & Interior Project) ─────────────────────
+router.post("/leads/:id/move-to-dip", async (req, res, next) => {
+  try {
+    const lead = await prisma.lead.findFirst({
+      where: { id: req.params.id, deletedAt: null },
+      include: { customer: true },
+    });
+    if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
+
+    const actor = req.user?.name || req.user?.email || "Admin";
+    const result = await prisma.$transaction(async (tx) => {
+      let customer = lead.customer;
+      if (!customer) {
+        customer = await tx.customer.create({
+          data: {
+            leadId: lead.id,
+            fullName: lead.fullName,
+            phone: lead.phone,
+            email: lead.email,
+            address: lead.propertyName || lead.address || null,
+            notes: `Moved to Projects Management from Sales Funnel (${lead.leadNumber || lead.id})`,
+          },
+        });
+      }
+
+      const projectName = `${lead.propertyName || lead.fullName} — Interior Project`;
+      let project = await tx.project.findFirst({
+        where: { customerId: customer.id, name: projectName, deletedAt: null },
+      });
+      if (!project) {
+        project = await tx.project.create({
+          data: {
+            name: projectName,
+            customerId: customer.id,
+            location: lead.propertyName || lead.location || lead.address || null,
+            description: lead.projectScope || lead.notes || null,
+            budget: lead.finalValue || lead.estimatedBudget || 0,
+            status: "DESIGN",
+          },
+        });
+      }
+
+      await tx.leadStageHistory.create({
+        data: {
+          leadId: lead.id,
+          fromStage: lead.status,
+          toStage: "PROJECTS_MANAGEMENT",
+          changedBy: actor,
+          notes: `Moved to Projects Management (${project.name})`,
+        },
+      });
+
+      return { customer, project };
+    });
+
+    await logAudit({ userId: req.user.id, action: "MOVE_TO_PROJECTS_MANAGEMENT", entityType: "Lead", entityId: lead.id });
+    res.json({
+      success: true,
+      message: `${lead.fullName} moved to Projects Management (${result.project.name}).`,
+      data: result,
     });
   } catch (err) {
     next(err);
