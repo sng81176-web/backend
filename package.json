@@ -13,7 +13,7 @@
     "seed:admin": "node src/scripts/seedAdmin.js",
     "drive:token": "node src/scripts/generateDriveRefreshToken.js",
     "drive:migrate-local": "node src/scripts/migrateLocalUploadsToDrive.js",
-    "postinstall": "prisma skills sync || exit 0"
+    "postinstall": "prisma generate"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",

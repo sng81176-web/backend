@@ -116,6 +116,8 @@ app.use(generalLimiter);
 
 // ── Routes (PostgreSQL + Prisma) ──────────────────────────────────────────────
 app.use("/api/health", require("./src/routes/health"));
+app.get("/api/app-config", (_req, res) => res.json({ success: true, data: { modules: [] } }));
+app.get("/api/settings", (_req, res) => res.json({ success: true, data: {} }));
 app.use("/api/auth", require("./src/routes/prisma/authRoutes"));
 app.use("/api/admin", require("./src/routes/prisma/adminRoutes"));
 app.use("/api/sites", require("./src/routes/prisma/siteRoutes"));
@@ -130,8 +132,6 @@ app.use("/api", require("./src/routes/prisma/crmRoutes"));
 app.use("/api", require("./src/routes/prisma/projectRoutes"));
 app.use("/api", require("./src/routes/prisma/financeRoutes"));
 app.use("/api", require("./src/routes/prisma/dashboardRoutes"));
-app.get("/api/app-config", (_req, res) => res.json({ success: true, data: { modules: [] } }));
-app.get("/api/settings", (_req, res) => res.json({ success: true, data: {} }));
 
 // ── 404 handler ──────────────────────────────────────────────────────────────
 app.use((req, res) => {
