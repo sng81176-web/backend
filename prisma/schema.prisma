@@ -516,6 +516,9 @@ model Project {
   progressPercent  Int                @default(0) @map("progress_percent")
   dipStage         Int                @default(1) @map("dip_stage")
   dipStatus        String             @default("PENDING") @map("dip_status") @db.VarChar(30)
+  measurementDate  DateTime?          @map("measurement_date")
+  nextFollowUpAt   DateTime?          @map("next_follow_up_at")
+  walkthroughDone  Boolean            @default(false) @map("walkthrough_done")
   budget           Decimal            @default(0) @db.Decimal(14, 2)
   startDate        DateTime?          @map("start_date") @db.Date
   deadline         DateTime?          @db.Date

@@ -10,16 +10,14 @@ const router = express.Router();
 router.use(requireAuth);
 
 const DIP_STAGES = [
-  { stageNumber: 1, stageName: "DIP Leads" },
+  { stageNumber: 1, stageName: "Site Measurements / DIP Leads" },
   { stageNumber: 2, stageName: "Space Planning & Layouts" },
-  { stageNumber: 3, stageName: "Site Measurements" },
-  { stageNumber: 4, stageName: "Mood Board / Design Presentation" },
-  { stageNumber: 5, stageName: "3D Renders" },
-  { stageNumber: 6, stageName: "Wall Treatments" },
-  { stageNumber: 7, stageName: "Civil Drawings" },
-  { stageNumber: 8, stageName: "Elevation Drawings" },
-  { stageNumber: 9, stageName: "Site Validation" },
-  { stageNumber: 10, stageName: "Design Docket" },
+  { stageNumber: 3, stageName: "Mood Board / Design Presentation" },
+  { stageNumber: 4, stageName: "3D Renders" },
+  { stageNumber: 5, stageName: "Civil Drawings" },
+  { stageNumber: 6, stageName: "Elevation Drawings" },
+  { stageNumber: 7, stageName: "Site Validation" },
+  { stageNumber: 8, stageName: "Design Docket" },
 ];
 
 const dipUploadDir = path.join(process.cwd(), "uploads", "dip");
@@ -54,7 +52,16 @@ router.get("/board", async (req, res, next) => {
       where: { deletedAt: null },
       orderBy: { updatedAt: "desc" },
       include: {
-        customer: { select: { id: true, fullName: true, phone: true, email: true, address: true } },
+        customer: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+            email: true,
+            address: true,
+            lead: { select: { leadNumber: true } },
+          },
+        },
         projectManager: { select: { id: true, fullName: true } },
         dipStages: { orderBy: { stageNumber: "asc" } },
         dipDocuments: { orderBy: { createdAt: "desc" } },
@@ -63,7 +70,7 @@ router.get("/board", async (req, res, next) => {
 
     // Ensure every project has an active DipStageRecord for its current dipStage
     for (const p of allProjects) {
-      const stageNum = Math.min(10, Math.max(1, p.dipStage || 1));
+      const stageNum = Math.min(DIP_STAGES.length, Math.max(1, p.dipStage || 1));
       const hasCurrent = p.dipStages.some((s) => s.stageNumber === stageNum);
       if (!hasCurrent) {
         const meta = DIP_STAGES.find((s) => s.stageNumber === stageNum) || DIP_STAGES[0];
@@ -84,19 +91,21 @@ router.get("/board", async (req, res, next) => {
     const summary = {
       totalLeads: allProjects.length,
       spacePlanning: allProjects.filter((p) => (p.dipStage || 1) === 2).length,
-      siteMeasurements: allProjects.filter((p) => (p.dipStage || 1) === 3).length,
       awaitingApproval: allProjects.filter((p) => p.dipStatus === "AWAITING_APPROVAL").length,
       rejected: allProjects.filter((p) => p.dipStatus === "REJECTED").length,
-      inProgress: allProjects.filter((p) => (p.dipStage || 1) >= 2 && (p.dipStage || 1) <= 9).length,
-      docketsReady: allProjects.filter((p) => (p.dipStage || 1) === 10).length,
+      inProgress: allProjects.filter((p) => (p.dipStage || 1) >= 2 && (p.dipStage || 1) < DIP_STAGES.length).length,
+      docketsReady: allProjects.filter((p) => (p.dipStage || 1) === DIP_STAGES.length).length,
+      followUpSchedule: allProjects.filter((p) => Boolean(p.nextFollowUpAt)).length,
     };
 
     const filtered = allProjects.filter((p) => {
+      const leadNum = p.customer?.lead?.leadNumber || "";
       const matchesSearch =
         !search ||
         (p.name || "").toLowerCase().includes(search) ||
         (p.customer?.fullName || "").toLowerCase().includes(search) ||
         (p.location || "").toLowerCase().includes(search) ||
+        leadNum.toLowerCase().includes(search) ||
         p.id.toLowerCase().includes(search);
 
       const st = String(p.dipStatus || "PENDING").toUpperCase();
@@ -104,45 +113,70 @@ router.get("/board", async (req, res, next) => {
         statusFilter === "ALL" ||
         (statusFilter === "PENDING" && st === "PENDING") ||
         (statusFilter === "AWAITING" && st === "AWAITING_APPROVAL") ||
-        (statusFilter === "COMPLETED" && (st === "COMPLETED" || ((p.dipStage || 1) === 10 && st === "APPROVED"))) ||
-        (statusFilter === "REJECTED" && st === "REJECTED");
+        (statusFilter === "COMPLETED" && (st === "COMPLETED" || ((p.dipStage || 1) === DIP_STAGES.length && st === "APPROVED"))) ||
+        (statusFilter === "REJECTED" && st === "REJECTED") ||
+        (statusFilter === "FOLLOW_UP" && Boolean(p.nextFollowUpAt));
 
       return matchesSearch && matchesStatus;
     });
 
+    const mapCard = (p, stMeta) => {
+      const currentRec = p.dipStages.find((s) => s.stageNumber === stMeta.stageNumber) || null;
+      const stageDocs = p.dipDocuments.filter((d) => d.stageNumber === stMeta.stageNumber);
+      const displayId = p.customer?.lead?.leadNumber || p.id.slice(0, 8);
+      return {
+        id: p.id,
+        displayId,
+        name: p.name,
+        customerName: p.customer?.fullName || "—",
+        customerPhone: p.customer?.phone || "",
+        location: p.location || p.customer?.address || "—",
+        currentStageNumber: stMeta.stageNumber,
+        currentStageName: stMeta.stageName,
+        status: p.dipStatus || currentRec?.status || "PENDING",
+        assignedToName: currentRec?.assignedToName || p.projectManager?.fullName || "Unassigned",
+        startedAt: currentRec?.startedAt || p.createdAt,
+        submittedAt: currentRec?.submittedAt || null,
+        approvedAt: currentRec?.approvedAt || null,
+        rejectedAt: currentRec?.rejectedAt || null,
+        measurementDate: p.measurementDate || null,
+        nextFollowUpAt: p.nextFollowUpAt || null,
+        walkthroughDone: Boolean(p.walkthroughDone),
+        remarks: currentRec?.remarks || "",
+        durationMinutes:
+          currentRec?.durationMinutes ??
+          computeDurationMinutes(currentRec?.startedAt || p.createdAt, new Date()),
+        documents: stageDocs,
+        stageHistory: p.dipStages,
+        allDocuments: p.dipDocuments,
+      };
+    };
+
     const stages = DIP_STAGES.map((stMeta) => {
       const cards = filtered
         .filter((p) => (p.dipStage || 1) === stMeta.stageNumber)
-        .map((p) => {
-          const currentRec = p.dipStages.find((s) => s.stageNumber === stMeta.stageNumber) || null;
-          const stageDocs = p.dipDocuments.filter((d) => d.stageNumber === stMeta.stageNumber);
-          return {
-            id: p.id,
-            name: p.name,
-            customerName: p.customer?.fullName || "—",
-            customerPhone: p.customer?.phone || "",
-            location: p.location || p.customer?.address || "—",
-            currentStageNumber: stMeta.stageNumber,
-            currentStageName: stMeta.stageName,
-            status: p.dipStatus || currentRec?.status || "PENDING",
-            assignedToName: currentRec?.assignedToName || p.projectManager?.fullName || "Unassigned",
-            startedAt: currentRec?.startedAt || p.createdAt,
-            submittedAt: currentRec?.submittedAt || null,
-            approvedAt: currentRec?.approvedAt || null,
-            rejectedAt: currentRec?.rejectedAt || null,
-            remarks: currentRec?.remarks || "",
-            durationMinutes:
-              currentRec?.durationMinutes ??
-              computeDurationMinutes(currentRec?.startedAt || p.createdAt, new Date()),
-            documents: stageDocs,
-            stageHistory: p.dipStages,
-            allDocuments: p.dipDocuments,
-          };
-        });
+        .map((p) => mapCard(p, stMeta));
       return { ...stMeta, projects: cards };
     });
 
-    res.json({ success: true, data: { stagesDef: DIP_STAGES, summary, stages } });
+    const followUpProjects = allProjects
+      .filter((p) => {
+        if (!p.nextFollowUpAt) return false;
+        return (
+          !search ||
+          (p.name || "").toLowerCase().includes(search) ||
+          (p.customer?.fullName || "").toLowerCase().includes(search) ||
+          (p.location || "").toLowerCase().includes(search) ||
+          p.id.toLowerCase().includes(search)
+        );
+      })
+      .sort((a, b) => new Date(a.nextFollowUpAt) - new Date(b.nextFollowUpAt))
+      .map((p) => {
+        const stMeta = DIP_STAGES.find((s) => s.stageNumber === (p.dipStage || 1)) || DIP_STAGES[0];
+        return mapCard(p, stMeta);
+      });
+
+    res.json({ success: true, data: { stagesDef: DIP_STAGES, summary, stages, followUpProjects } });
   } catch (err) {
     next(err);
   }
@@ -230,7 +264,24 @@ router.patch("/projects/:id/stage", async (req, res, next) => {
         });
       }
 
-      if (action === "ASSIGN") {
+      if (action === "WALKTHROUGH") {
+        await tx.project.update({
+          where: { id: project.id },
+          data: { walkthroughDone: req.body.walkthroughDone !== undefined ? Boolean(req.body.walkthroughDone) : !project.walkthroughDone },
+        });
+      } else if (action === "DATES") {
+        await tx.project.update({
+          where: { id: project.id },
+          data: {
+            ...(req.body.measurementDate !== undefined
+              ? { measurementDate: req.body.measurementDate ? new Date(req.body.measurementDate) : null }
+              : {}),
+            ...(req.body.nextFollowUpAt !== undefined
+              ? { nextFollowUpAt: req.body.nextFollowUpAt ? new Date(req.body.nextFollowUpAt) : null }
+              : {}),
+          },
+        });
+      } else if (action === "ASSIGN") {
         await tx.dipStageRecord.update({
           where: { id: rec.id },
           data: { assignedToName: (req.body.assignedToName || "").trim() || null },
@@ -267,7 +318,7 @@ router.patch("/projects/:id/stage", async (req, res, next) => {
           },
         });
 
-        if (currentStageNum < 10) {
+        if (currentStageNum < DIP_STAGES.length) {
           const nextStageNum = currentStageNum + 1;
           const nextMeta = DIP_STAGES.find((s) => s.stageNumber === nextStageNum);
           await tx.project.update({

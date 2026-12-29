@@ -182,6 +182,12 @@ router.get("/leads", async (req, res, next) => {
               { email: { contains: search, mode: "insensitive" } },
               { propertyName: { contains: search, mode: "insensitive" } },
               { leadNumber: { contains: search, mode: "insensitive" } },
+              { location: { contains: search, mode: "insensitive" } },
+              { propertyType: { contains: search, mode: "insensitive" } },
+              { projectScope: { contains: search, mode: "insensitive" } },
+              { notes: { contains: search, mode: "insensitive" } },
+              { leadSubStatus: { contains: search, mode: "insensitive" } },
+              { referralName: { contains: search, mode: "insensitive" } },
             ],
           }
         : {}),
