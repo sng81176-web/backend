@@ -43,6 +43,84 @@ function serializeQuotation(q) {
   };
 }
 
+// ── Quotation Config & Summary (must precede /quotations/:id) ─────────────────
+const quotationConfigStore = {
+  standaloneAccessoryOptions: [],
+  standaloneHardwareOptions: [],
+};
+
+router.get("/quotations/config", (_req, res) => {
+  res.json({ success: true, data: quotationConfigStore });
+});
+
+router.post("/quotations/config/options", (req, res) => {
+  const { type, option, value } = req.body || {};
+  const val = String(option || value || "").trim();
+  if (!val) {
+    return res.status(400).json({ success: false, message: "Option value is required." });
+  }
+  if (type === "standaloneHardware") {
+    if (!quotationConfigStore.standaloneHardwareOptions.includes(val)) {
+      quotationConfigStore.standaloneHardwareOptions.push(val);
+    }
+  } else if (type === "standaloneAccessory") {
+    if (!quotationConfigStore.standaloneAccessoryOptions.includes(val)) {
+      quotationConfigStore.standaloneAccessoryOptions.push(val);
+    }
+  }
+  const io = req.app?.get?.("io");
+  if (io) io.emit("quotation_config_updated", quotationConfigStore);
+  res.json({ success: true, data: quotationConfigStore });
+});
+
+router.get("/quotations/summary", async (_req, res, next) => {
+  try {
+    const quotations = await prisma.quotation.findMany({
+      where: { deletedAt: null },
+      select: { status: true, grandTotal: true },
+    });
+
+    let totalPipelineValue = 0;
+    let approvedCount = 0;
+    let approvedValue = 0;
+    let convertedCount = 0;
+    let sentCount = 0;
+    let draftCount = 0;
+
+    for (const q of quotations) {
+      const val = Number(q.grandTotal || 0);
+      const st = String(q.status || "DRAFT").toUpperCase();
+      totalPipelineValue += val;
+      if (st === "APPROVED") {
+        approvedCount += 1;
+        approvedValue += val;
+      } else if (st === "CONVERTED") {
+        convertedCount += 1;
+        approvedValue += val;
+      } else if (st === "SENT" || st === "PENDING") {
+        sentCount += 1;
+      } else if (st === "DRAFT") {
+        draftCount += 1;
+      }
+    }
+
+    res.json({
+      success: true,
+      summary: {
+        totalQuotations: quotations.length,
+        totalPipelineValue,
+        approvedCount,
+        approvedValue,
+        convertedCount,
+        sentCount,
+        draftCount,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ── Quotations (with Items & History) ────────────────────────────────────────
 router.get("/quotations", async (req, res, next) => {
   try {
@@ -60,6 +138,20 @@ router.get("/quotations", async (req, res, next) => {
     ]);
     const serialized = items.map(serializeQuotation);
     res.json({ success: true, data: serialized, quotations: serialized, meta: buildPageMeta(total, page, limit) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/quotations/:id", async (req, res, next) => {
+  try {
+    const q = await prisma.quotation.findFirst({
+      where: { id: req.params.id, deletedAt: null },
+      include: { items: true, history: { orderBy: { createdAt: "desc" } }, customer: true, lead: true },
+    });
+    if (!q) return res.status(404).json({ success: false, message: "Quotation not found" });
+    const serialized = serializeQuotation(q);
+    res.json({ success: true, quotation: serialized, data: serialized });
   } catch (err) {
     next(err);
   }

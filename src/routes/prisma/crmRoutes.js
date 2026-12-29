@@ -829,4 +829,103 @@ router.post("/customers/:id/activities", async (req, res, next) => {
   }
 });
 
+// ── Projects Management Overview for CRM ─────────────────────────────────────
+router.get("/projects-overview", async (_req, res, next) => {
+  try {
+    const [projects, sites] = await Promise.all([
+      prisma.project.findMany({
+        where: { deletedAt: null },
+        orderBy: { updatedAt: "desc" },
+        include: {
+          customer: {
+            select: {
+              id: true,
+              fullName: true,
+              phone: true,
+              email: true,
+              address: true,
+              activities: { orderBy: { createdAt: "desc" }, take: 3 },
+            },
+          },
+          projectManager: { select: { id: true, fullName: true } },
+          workflowTasks: { select: { section: true, status: true } },
+        },
+      }),
+      prisma.site.findMany({
+        where: { deletedAt: null },
+        orderBy: { updatedAt: "desc" },
+        include: {
+          client: { select: { id: true, fullName: true, phone: true, email: true } },
+          manager: { select: { id: true, fullName: true } },
+          supervisor: { select: { id: true, fullName: true } },
+        },
+      }),
+    ]);
+
+    const mappedProjects = projects.map((p) => {
+      const wf = p.workflowTasks || [];
+      const prodApproved = wf.filter((t) => t.section === "PRODUCTION" && t.status === "APPROVED").length;
+      const siteApproved = wf.filter((t) => t.section === "SITE" && t.status === "APPROVED").length;
+      const totalApproved = prodApproved + siteApproved;
+      const computedProgress = wf.length > 0 ? Math.round((totalApproved / wf.length) * 100) : (p.progressPercent || 0);
+
+      return {
+        id: p.id,
+        name: p.name,
+        location: p.location || p.customer?.address || "—",
+        status: p.status,
+        progressPercent: computedProgress,
+        budget: Number(p.budget || 0),
+        dipStage: p.dipStage || 1,
+        dipStatus: p.dipStatus || "PENDING",
+        productionApproved: prodApproved,
+        siteApproved,
+        totalApproved,
+        totalWorkflowTasks: wf.length || 14,
+        customer: p.customer || null,
+        managerName: p.projectManager?.fullName || "Unassigned",
+        startDate: p.startDate,
+        deadline: p.deadline,
+        updatedAt: p.updatedAt,
+      };
+    });
+
+    const mappedSites = sites.map((s) => ({
+      id: s.id,
+      siteCode: s.siteCode,
+      siteName: s.siteName,
+      location: [s.city, s.state].filter(Boolean).join(", ") || s.address || "—",
+      status: s.status,
+      overallProgress: s.overallProgress || 0,
+      projectBudget: Number(s.projectBudget || 0),
+      client: s.client || null,
+      managerName: s.manager?.fullName || "Unassigned",
+      supervisorName: s.supervisor?.fullName || "Unassigned",
+      expectedCompletionDate: s.expectedCompletionDate,
+      updatedAt: s.updatedAt,
+    }));
+
+    const totalBudget =
+      mappedProjects.reduce((acc, p) => acc + p.budget, 0) +
+      mappedSites.reduce((acc, s) => acc + s.projectBudget, 0);
+
+    res.json({
+      success: true,
+      data: {
+        summary: {
+          totalProjects: mappedProjects.length,
+          activeProjects: mappedProjects.filter((p) => p.status !== "COMPLETED" && p.status !== "CANCELLED").length,
+          completedProjects: mappedProjects.filter((p) => p.status === "COMPLETED" || p.progressPercent === 100).length,
+          totalSites: mappedSites.length,
+          totalBudget,
+        },
+        projects: mappedProjects,
+        sites: mappedSites,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 module.exports = router;

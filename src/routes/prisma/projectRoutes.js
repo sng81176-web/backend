@@ -335,6 +335,47 @@ router.patch("/projects/:id/workflow/tasks/:taskId", async (req, res, next) => {
       data,
     });
 
+    // Sync project progress and log CRM CustomerActivity
+    const [allTasks, parentProject] = await Promise.all([
+      prisma.projectWorkflowTask.findMany({
+        where: { projectId: req.params.id },
+        select: { status: true },
+      }),
+      prisma.project.findUnique({
+        where: { id: req.params.id },
+        select: { id: true, customerId: true, status: true },
+      }),
+    ]);
+
+    if (parentProject && allTasks.length > 0) {
+      const approvedCount = allTasks.filter((t) => t.status === "APPROVED").length;
+      const progressPercent = Math.round((approvedCount / allTasks.length) * 100);
+      await prisma.project.update({
+        where: { id: parentProject.id },
+        data: {
+          progressPercent,
+          ...(approvedCount === allTasks.length ? { status: "COMPLETED" } : {}),
+        },
+      });
+
+      if (parentProject.customerId && data.status) {
+        await prisma.customerActivity.create({
+          data: {
+            customerId: parentProject.customerId,
+            employeeId: req.user.employee?.id || null,
+            activityType: "PROJECT_UPDATE",
+            summary: `${existing.section === "PRODUCTION" ? "Production" : "Site"} — ${existing.taskName}: ${data.status}`,
+          },
+        });
+      }
+    }
+
+    const io = req.app?.get?.("io");
+    if (io) {
+      io.emit("crm_updated", { projectId: req.params.id });
+      io.emit("entity_changed", { entity: "crm", action: "project_workflow_updated", timestamp: Date.now() });
+    }
+
     await logAudit({
       userId: req.user.id,
       action: `PROJECT_TASK_${data.status || "UPDATED"}`,
