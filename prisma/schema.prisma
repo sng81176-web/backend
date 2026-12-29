@@ -304,6 +304,10 @@ model Lead {
   status          LeadStatus         @default(NEW)
   priority        PriorityLevel      @default(MEDIUM)
   sourceId        String?            @map("source_id") @db.Uuid
+  referralName    String?            @map("referral_name") @db.VarChar(120)
+  leadSubStatus   String?            @default("Active") @map("lead_sub_status") @db.VarChar(40)
+  expectedMoveInDate DateTime?       @map("expected_move_in_date")
+  availability    String?            @default("Weekends") @db.VarChar(60)
   assignedToId    String?            @map("assigned_to_id") @db.Uuid
   nextFollowUpAt  DateTime?          @map("next_follow_up_at")
   notes           String?

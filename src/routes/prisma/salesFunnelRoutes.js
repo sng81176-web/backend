@@ -59,6 +59,37 @@ function parseMoney(val) {
   return new Prisma.Decimal(n.toFixed(2));
 }
 
+async function generateAhsLeadNumber(city) {
+  const letters = String(city || "")
+    .replace(/[^a-zA-Z]/g, "")
+    .toUpperCase();
+  const cityCode = (letters.slice(0, 3) || "GEN").padEnd(3, "X");
+  const existingAhs = await prisma.lead.findMany({
+    where: { leadNumber: { startsWith: "AHS/" } },
+    select: { leadNumber: true },
+  });
+  let maxNum = 10000;
+  for (const row of existingAhs) {
+    const m = String(row.leadNumber || "").match(/-(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `AHS/${cityCode}-${maxNum + 1}`;
+}
+
+async function resolveLeadSourceId(sourceName) {
+  const clean = String(sourceName || "").trim();
+  if (!clean) return null;
+  const src = await prisma.leadSource.upsert({
+    where: { name: clean },
+    update: {},
+    create: { name: clean },
+  });
+  return src.id;
+}
+
 function serializeLead(l) {
   if (!l) return null;
   const quotations = Array.isArray(l.quotations)
@@ -72,13 +103,28 @@ function serializeLead(l) {
       }))
     : [];
   const latestBoq = quotations[0] || null;
+  const projectTypes = l.projectScope
+    ? String(l.projectScope)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
   return {
     ...l,
     _id: l.id,
     leadId: l.leadNumber || l.id,
     name: l.fullName,
     propertyDetails: l.propertyName || l.address || l.location || "",
-    requirement: l.projectScope || l.notes || "",
+    propertyType: l.propertyType || "",
+    projectTypes,
+    city: l.location || "",
+    leadSource: l.source?.name || "",
+    referralName: l.referralName || "",
+    leadSubStatus: l.leadSubStatus || "Active",
+    nextFollowUpAt: l.nextFollowUpAt || null,
+    expectedMoveInDate: l.expectedMoveInDate || null,
+    availability: l.availability || "Weekends",
+    requirement: l.notes || l.projectScope || "",
     estimatedValue: l.estimatedBudget !== null && l.estimatedBudget !== undefined ? Number(l.estimatedBudget) : 0,
     estimatedBudget: l.estimatedBudget !== null && l.estimatedBudget !== undefined ? Number(l.estimatedBudget) : null,
     finalValue: l.finalValue !== null && l.finalValue !== undefined ? Number(l.finalValue) : null,
@@ -146,6 +192,7 @@ router.get("/leads", async (req, res, next) => {
         where,
         orderBy: { createdAt: "desc" },
         include: {
+          source: true,
           customer: true,
           quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
           stageHistory: { orderBy: { createdAt: "desc" }, take: 10 },
@@ -181,6 +228,7 @@ async function handleStageFetch(stage, res, next) {
       where: { deletedAt: null, status: stage },
       orderBy: { createdAt: "desc" },
       include: {
+        source: true,
         customer: true,
         quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
       },
@@ -272,6 +320,7 @@ router.get("/leads/:id", async (req, res, next) => {
     const lead = await prisma.lead.findFirst({
       where: { id: req.params.id, deletedAt: null },
       include: {
+        source: true,
         customer: true,
         quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
         stageHistory: { orderBy: { createdAt: "desc" } },
@@ -290,12 +339,20 @@ router.post("/leads", async (req, res, next) => {
   try {
     const fullName = (req.body.name || req.body.fullName || "").trim();
     const phone = (req.body.phone || "").trim();
-    if (!fullName || !phone) {
-      return res.status(400).json({ success: false, message: "Lead name and phone number are required." });
+    const cityVal = (req.body.city || req.body.location || "").trim() || null;
+    if (!fullName || !phone || !cityVal) {
+      return res.status(400).json({ success: false, message: "Lead name, phone number, and city are required." });
     }
 
-    const count = await prisma.lead.count();
-    const leadNumber = `LD-${String(count + 1).padStart(4, "0")}`;
+    const leadNumber = await generateAhsLeadNumber(cityVal);
+    const sourceId = await resolveLeadSourceId(req.body.leadSource || req.body.source);
+    const projectTypesList = Array.isArray(req.body.projectTypes)
+      ? req.body.projectTypes.map((s) => String(s).trim()).filter(Boolean)
+      : [];
+    const projectScope =
+      projectTypesList.length > 0
+        ? projectTypesList.join(", ")
+        : (req.body.projectScope || "").trim() || null;
 
     const created = await prisma.lead.create({
       data: {
@@ -304,8 +361,17 @@ router.post("/leads", async (req, res, next) => {
         phone,
         email: (req.body.email || "").trim() || null,
         propertyName: (req.body.propertyDetails || req.body.propertyName || "").trim() || null,
-        projectScope: (req.body.requirement || req.body.projectScope || "").trim() || null,
+        propertyType: (req.body.propertyType || "").trim() || null,
+        location: cityVal,
+        projectScope,
+        notes: (req.body.requirement || req.body.notes || "").trim() || null,
         estimatedBudget: parseMoney(req.body.estimatedValue ?? req.body.estimatedBudget),
+        sourceId,
+        referralName: (req.body.referralName || "").trim() || null,
+        leadSubStatus: (req.body.leadSubStatus || "Active").trim(),
+        nextFollowUpAt: req.body.nextFollowUpAt ? new Date(req.body.nextFollowUpAt) : null,
+        expectedMoveInDate: req.body.expectedMoveInDate ? new Date(req.body.expectedMoveInDate) : null,
+        availability: (req.body.availability || "Weekends").trim(),
         status: "NEW",
         createdByName: req.user?.name || req.user?.email || "Admin",
         stageHistory: {
@@ -317,7 +383,7 @@ router.post("/leads", async (req, res, next) => {
           },
         },
       },
-      include: { customer: true, quotations: true },
+      include: { source: true, customer: true, quotations: true },
     });
 
     await logAudit({ userId: req.user.id, action: "CREATE_FUNNEL_LEAD", entityType: "Lead", entityId: created.id });
@@ -343,8 +409,40 @@ router.put("/leads/:id", async (req, res, next) => {
     if (req.body.propertyDetails !== undefined || req.body.propertyName !== undefined) {
       data.propertyName = (req.body.propertyDetails ?? req.body.propertyName ?? "").trim() || null;
     }
-    if (req.body.requirement !== undefined || req.body.projectScope !== undefined) {
-      data.projectScope = (req.body.requirement ?? req.body.projectScope ?? "").trim() || null;
+    if (req.body.propertyType !== undefined) {
+      data.propertyType = (req.body.propertyType || "").trim() || null;
+    }
+    if (req.body.city !== undefined || req.body.location !== undefined) {
+      data.location = (req.body.city ?? req.body.location ?? "").trim() || null;
+    }
+    if (req.body.projectTypes !== undefined) {
+      const list = Array.isArray(req.body.projectTypes)
+        ? req.body.projectTypes.map((s) => String(s).trim()).filter(Boolean)
+        : [];
+      data.projectScope = list.length > 0 ? list.join(", ") : null;
+    } else if (req.body.projectScope !== undefined) {
+      data.projectScope = (req.body.projectScope || "").trim() || null;
+    }
+    if (req.body.requirement !== undefined || req.body.notes !== undefined) {
+      data.notes = (req.body.requirement ?? req.body.notes ?? "").trim() || null;
+    }
+    if (req.body.leadSource !== undefined || req.body.source !== undefined) {
+      data.sourceId = await resolveLeadSourceId(req.body.leadSource ?? req.body.source);
+    }
+    if (req.body.referralName !== undefined) {
+      data.referralName = (req.body.referralName || "").trim() || null;
+    }
+    if (req.body.leadSubStatus !== undefined) {
+      data.leadSubStatus = (req.body.leadSubStatus || "Active").trim();
+    }
+    if (req.body.nextFollowUpAt !== undefined) {
+      data.nextFollowUpAt = req.body.nextFollowUpAt ? new Date(req.body.nextFollowUpAt) : null;
+    }
+    if (req.body.expectedMoveInDate !== undefined) {
+      data.expectedMoveInDate = req.body.expectedMoveInDate ? new Date(req.body.expectedMoveInDate) : null;
+    }
+    if (req.body.availability !== undefined) {
+      data.availability = (req.body.availability || "Weekends").trim();
     }
     if (req.body.estimatedValue !== undefined || req.body.estimatedBudget !== undefined) {
       data.estimatedBudget = parseMoney(req.body.estimatedValue ?? req.body.estimatedBudget);
@@ -356,7 +454,7 @@ router.put("/leads/:id", async (req, res, next) => {
     const updated = await prisma.lead.update({
       where: { id: req.params.id },
       data,
-      include: { customer: true, quotations: { where: { deletedAt: null } } },
+      include: { source: true, customer: true, quotations: { where: { deletedAt: null } } },
     });
     const serialized = serializeLead(updated);
     res.json({ success: true, data: serialized, lead: serialized });
