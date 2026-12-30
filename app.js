@@ -23,11 +23,13 @@ const ALLOWED_ORIGINS = [
     : []),
 ];
 
+const VERCEL_PREVIEW_REGEX = /^https:\/\/frontenddashbord(?:-[a-z0-9-]+)?\.vercel\.app$/i;
+
 const corsOptions = {
   origin: (origin, callback) => {
     // Allow requests with no origin (mobile apps, curl, Meta webhooks)
     if (!origin) return callback(null, true);
-    if (ALLOWED_ORIGINS.includes(origin)) {
+    if (ALLOWED_ORIGINS.includes(origin) || VERCEL_PREVIEW_REGEX.test(origin)) {
       callback(null, true);
     } else {
       console.warn(`⚠️ CORS blocked origin: ${origin}`);
