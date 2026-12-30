@@ -241,11 +241,14 @@ router.patch("/projects/:id/stage", async (req, res, next) => {
     const actor = req.user?.name || req.user?.email || "Admin";
     const now = new Date();
 
-    if (action === "APPROVE" || action === "REJECT" || action === "ORDER_RAISED") {
+    if (action === "APPROVE" || action === "REJECT" || action === "ORDER_RAISED" || action === "BACK") {
       const isAuthorized = req.userRoleNames.some((r) => ["SUPER_ADMIN", "ADMIN", "MANAGER", "DESIGNER", "SUPERVISOR"].includes(r));
       if (!isAuthorized) {
         return res.status(403).json({ success: false, message: "Not authorized to approve or reject DIP stages." });
       }
+    }
+    if (action === "BACK" && currentStageNum <= 1) {
+      return res.status(400).json({ success: false, message: "Already at the first DIP stage." });
     }
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -383,6 +386,42 @@ router.patch("/projects/:id/stage", async (req, res, next) => {
             progressPercent: 100,
           },
         });
+      } else if (action === "BACK") {
+        const prevStageNum = currentStageNum - 1;
+        const prevMeta = DIP_STAGES.find((s) => s.stageNumber === prevStageNum) || DIP_STAGES[0];
+        await tx.dipStageRecord.update({
+          where: { id: rec.id },
+          data: {
+            status: "PENDING",
+            remarks: req.body.remarks !== undefined ? req.body.remarks : rec.remarks,
+          },
+        });
+        await tx.dipStageRecord.upsert({
+          where: { projectId_stageNumber: { projectId: project.id, stageNumber: prevStageNum } },
+          update: {
+            status: "PENDING",
+            approvedAt: null,
+            rejectedAt: null,
+            actionBy: actor,
+            remarks: req.body.remarks || `Moved back from Stage ${currentStageNum}`,
+          },
+          create: {
+            projectId: project.id,
+            stageNumber: prevStageNum,
+            stageName: prevMeta.stageName,
+            status: "PENDING",
+            assignedToName: rec.assignedToName,
+            startedAt: now,
+          },
+        });
+        await tx.project.update({
+          where: { id: project.id },
+          data: {
+            dipStage: prevStageNum,
+            dipStatus: "PENDING",
+            progressPercent: Math.round(((prevStageNum - 1) / DIP_STAGES.length) * 100),
+          },
+        });
       }
 
       return tx.project.findFirst({
@@ -397,6 +436,47 @@ router.patch("/projects/:id/stage", async (req, res, next) => {
 
     await logAudit({ userId: req.user.id, action: `DIP_${action || "UPDATE"}`, entityType: "Project", entityId: project.id });
     res.json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 5. Delete Stage Document ─────────────────────────────────────────────────
+router.delete("/projects/:id/documents/:docId", async (req, res, next) => {
+  try {
+    const doc = await prisma.dipDocument.findFirst({
+      where: { id: req.params.docId, projectId: req.params.id },
+    });
+    if (!doc) return res.status(404).json({ success: false, message: "Document not found." });
+
+    await prisma.dipDocument.delete({ where: { id: doc.id } });
+    if (doc.fileUrl && doc.fileUrl.startsWith("/uploads/dip/")) {
+      const diskPath = path.join(dipUploadDir, path.basename(doc.fileUrl));
+      fs.unlink(diskPath, () => {});
+    }
+
+    await logAudit({ userId: req.user.id, action: "DELETE_DIP_DOCUMENT", entityType: "Project", entityId: req.params.id });
+    res.json({ success: true, message: "Document deleted." });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 6. Delete DIP Project (Soft Delete) ──────────────────────────────────────
+router.delete("/projects/:id", requireRoles("ADMIN", "MANAGER"), async (req, res, next) => {
+  try {
+    const project = await prisma.project.findFirst({
+      where: { id: req.params.id, deletedAt: null },
+    });
+    if (!project) return res.status(404).json({ success: false, message: "Project not found." });
+
+    await prisma.project.update({
+      where: { id: project.id },
+      data: { deletedAt: new Date() },
+    });
+
+    await logAudit({ userId: req.user.id, action: "DELETE_DIP_PROJECT", entityType: "Project", entityId: project.id });
+    res.json({ success: true, message: "DIP project deleted." });
   } catch (err) {
     next(err);
   }
