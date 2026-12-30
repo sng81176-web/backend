@@ -241,8 +241,8 @@ router.patch("/projects/:id/stage", async (req, res, next) => {
     const actor = req.user?.name || req.user?.email || "Admin";
     const now = new Date();
 
-    if (action === "APPROVE" || action === "REJECT") {
-      const isAuthorized = req.userRoleNames.some((r) => ["SUPER_ADMIN", "ADMIN", "MANAGER"].includes(r));
+    if (action === "APPROVE" || action === "REJECT" || action === "ORDER_RAISED") {
+      const isAuthorized = req.userRoleNames.some((r) => ["SUPER_ADMIN", "ADMIN", "MANAGER", "DESIGNER", "SUPERVISOR"].includes(r));
       if (!isAuthorized) {
         return res.status(403).json({ success: false, message: "Not authorized to approve or reject DIP stages." });
       }
@@ -362,6 +362,26 @@ router.patch("/projects/:id/stage", async (req, res, next) => {
         await tx.project.update({
           where: { id: project.id },
           data: { dipStatus: "REJECTED" },
+        });
+      } else if (action === "ORDER_RAISED") {
+        const duration = computeDurationMinutes(rec.startedAt, now);
+        await tx.dipStageRecord.update({
+          where: { id: rec.id },
+          data: {
+            status: "APPROVED",
+            approvedAt: now,
+            actionBy: actor,
+            remarks: req.body.remarks || rec.remarks || "Order Raised & Moved to Projects Management",
+            durationMinutes: duration,
+          },
+        });
+        await tx.project.update({
+          where: { id: project.id },
+          data: {
+            dipStatus: "COMPLETED",
+            status: "EXECUTION",
+            progressPercent: 100,
+          },
         });
       }
 

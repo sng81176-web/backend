@@ -221,6 +221,7 @@ router.get("/assignees", async (_req, res, next) => {
 router.get("/leads", async (req, res, next) => {
   try {
     const stage = (req.query.stage || "").trim().toUpperCase();
+    const followUpOnly = String(req.query.followUpOnly || "").toLowerCase() === "true";
     const search = (req.query.search || "").trim();
     const startDate = req.query.startDate ? new Date(req.query.startDate) : null;
     const endDate = req.query.endDate ? new Date(req.query.endDate) : null;
@@ -253,7 +254,11 @@ router.get("/leads", async (req, res, next) => {
       deletedAt: null,
       ...visibilityFilter,
       ...dateFilter,
-      ...(stage && FUNNEL_STAGES.includes(stage) ? { status: stage } : {}),
+      ...(followUpOnly
+        ? { nextFollowUpAt: { not: null } }
+        : stage && FUNNEL_STAGES.includes(stage)
+          ? { status: stage }
+          : {}),
       ...(search
         ? {
             OR: [
@@ -273,10 +278,10 @@ router.get("/leads", async (req, res, next) => {
         : {}),
     };
 
-    const [leads, grouped] = await Promise.all([
+    const [leads, grouped, followUpCount] = await Promise.all([
       prisma.lead.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        orderBy: followUpOnly ? { nextFollowUpAt: "asc" } : { createdAt: "desc" },
         include: {
           source: true,
           customer: true,
@@ -290,6 +295,14 @@ router.get("/leads", async (req, res, next) => {
         where: { deletedAt: null, ...visibilityFilter, ...dateFilter },
         _count: { id: true },
       }),
+      prisma.lead.count({
+        where: {
+          deletedAt: null,
+          ...visibilityFilter,
+          ...dateFilter,
+          nextFollowUpAt: { not: null },
+        },
+      }),
     ]);
 
     const stageCounts = {};
@@ -299,7 +312,7 @@ router.get("/leads", async (req, res, next) => {
     }
 
     const serialized = leads.map(serializeLead);
-    res.json({ success: true, data: serialized, leads: serialized, stageCounts });
+    res.json({ success: true, data: serialized, leads: serialized, stageCounts, followUpCount });
   } catch (err) {
     next(err);
   }
@@ -426,6 +439,41 @@ router.get("/leads/:id", async (req, res, next) => {
   }
 });
 
+async function findDuplicateLead({ phone, email, excludeId = null }) {
+  const cleanPhone = String(phone || "").trim();
+  const digits = cleanPhone.replace(/\D/g, "");
+  const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+  const cleanEmail = String(email || "").trim().toLowerCase();
+
+  const orClauses = [];
+  if (cleanPhone) {
+    orClauses.push({ phone: { equals: cleanPhone, mode: "insensitive" } });
+  }
+  if (last10 && last10.length >= 7) {
+    orClauses.push({ phone: { endsWith: last10 } });
+  }
+  if (cleanEmail) {
+    orClauses.push({ email: { equals: cleanEmail, mode: "insensitive" } });
+  }
+  if (orClauses.length === 0) return null;
+
+  return prisma.lead.findFirst({
+    where: {
+      deletedAt: null,
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+      OR: orClauses,
+    },
+    select: {
+      id: true,
+      leadNumber: true,
+      fullName: true,
+      phone: true,
+      email: true,
+      status: true,
+    },
+  });
+}
+
 // ── 5. Create New Lead ───────────────────────────────────────────────────────
 router.post("/leads", async (req, res, next) => {
   try {
@@ -434,6 +482,15 @@ router.post("/leads", async (req, res, next) => {
     const cityVal = (req.body.city || req.body.location || "").trim() || null;
     if (!fullName || !phone || !cityVal) {
       return res.status(400).json({ success: false, message: "Lead name, phone number, and city are required." });
+    }
+
+    const duplicate = await findDuplicateLead({ phone, email: req.body.email });
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: `Duplicate lead not allowed: Phone/Email already exists under ${duplicate.leadNumber || duplicate.id} (${duplicate.fullName} — ${duplicate.status}).`,
+        duplicateLead: duplicate,
+      });
     }
 
     const leadNumber = await generateAhsLeadNumber(cityVal);
@@ -498,6 +555,21 @@ router.put("/leads/:id", async (req, res, next) => {
     }
     if (req.body.phone !== undefined) data.phone = req.body.phone.trim();
     if (req.body.email !== undefined) data.email = (req.body.email || "").trim() || null;
+
+    if (data.phone !== undefined || data.email !== undefined) {
+      const duplicate = await findDuplicateLead({
+        phone: data.phone !== undefined ? data.phone : existing.phone,
+        email: data.email !== undefined ? data.email : existing.email,
+        excludeId: existing.id,
+      });
+      if (duplicate) {
+        return res.status(409).json({
+          success: false,
+          message: `Duplicate lead not allowed: Phone/Email already exists under ${duplicate.leadNumber || duplicate.id} (${duplicate.fullName} — ${duplicate.status}).`,
+          duplicateLead: duplicate,
+        });
+      }
+    }
     if (req.body.propertyDetails !== undefined || req.body.propertyName !== undefined) {
       data.propertyName = (req.body.propertyDetails ?? req.body.propertyName ?? "").trim() || null;
     }
