@@ -31,8 +31,16 @@ const createEmpSchema = z.object({
 });
 
 // ── Employees ────────────────────────────────────────────────────────────────
-router.get("/employees", requireRoles("ADMIN", "HR", "MANAGER"), async (req, res, next) => {
+router.get("/employees", async (req, res, next) => {
   try {
+    const roles = req.userRoleNames || [];
+    const hasRoleAccess = roles.some((r) => ["SUPER_ADMIN", "ADMIN", "HR", "MANAGER"].includes(r));
+    const hasEmployeesViewPerm = (req.user?.userRoles || []).some((ur) =>
+      (ur.role?.permissions || []).some((p) => p.module === "employees" && p.canView === true)
+    );
+    if (!hasRoleAccess && !hasEmployeesViewPerm) {
+      return res.status(403).json({ success: false, message: "Forbidden: insufficient role permissions" });
+    }
     const { page, limit, skip, take } = parsePagination(req.query);
     const search = (req.query.search || "").trim();
     const isRestrictedSalary = !req.userRoleNames.some((r) => ["SUPER_ADMIN", "ADMIN", "HR", "ACCOUNTANT"].includes(r));

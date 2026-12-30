@@ -229,9 +229,15 @@ router.get("/leads", async (req, res, next) => {
     if (endDate) endDate.setHours(23, 59, 59, 999);
 
     const isAdmin = isAdminOrSuperAdmin(req);
+    const hasLeadsViewPermission = (req.user?.userRoles || []).some((ur) =>
+      (ur.role?.permissions || []).some(
+        (p) => (p.module === "crm_leads" || p.module === "crm") && p.canView === true
+      )
+    );
+    const canViewAllLeads = isAdmin || hasLeadsViewPermission;
     const assignedToFilterParam = (req.query.assignedToId || "").trim();
     let visibilityFilter = {};
-    if (!isAdmin) {
+    if (!canViewAllLeads) {
       visibilityFilter = {
         assignedToId: req.user.employee?.id || "00000000-0000-0000-0000-000000000000",
       };
