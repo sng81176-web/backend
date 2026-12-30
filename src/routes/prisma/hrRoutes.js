@@ -282,33 +282,37 @@ router.put("/employees/:id", requireRoles("ADMIN", "HR"), async (req, res, next)
         await tx.userRole.create({ data: { userId: emp.userId, roleId: role.id } });
 
         if (req.body.permissions && typeof req.body.permissions === "object") {
-          for (const [mod, perms] of Object.entries(req.body.permissions)) {
-            if (!perms || typeof perms !== "object") continue;
-            await tx.rolePermission.upsert({
-              where: { roleId_module: { roleId: role.id, module: mod } },
-              update: {
-                canView: perms.view !== false,
-                canCreate: Boolean(perms.create),
-                canEdit: Boolean(perms.edit),
-                canDelete: Boolean(perms.delete),
-                canExport: Boolean(perms.export),
-              },
-              create: {
-                roleId: role.id,
-                module: mod,
-                canView: perms.view !== false,
-                canCreate: Boolean(perms.create),
-                canEdit: Boolean(perms.edit),
-                canDelete: Boolean(perms.delete),
-                canExport: Boolean(perms.export),
-              },
-            });
-          }
+          const permEntries = Object.entries(req.body.permissions).filter(
+            ([, perms]) => perms && typeof perms === "object"
+          );
+          await Promise.all(
+            permEntries.map(([mod, perms]) =>
+              tx.rolePermission.upsert({
+                where: { roleId_module: { roleId: role.id, module: mod } },
+                update: {
+                  canView: perms.view !== false,
+                  canCreate: Boolean(perms.create),
+                  canEdit: Boolean(perms.edit),
+                  canDelete: Boolean(perms.delete),
+                  canExport: Boolean(perms.export),
+                },
+                create: {
+                  roleId: role.id,
+                  module: mod,
+                  canView: perms.view !== false,
+                  canCreate: Boolean(perms.create),
+                  canEdit: Boolean(perms.edit),
+                  canDelete: Boolean(perms.delete),
+                  canExport: Boolean(perms.export),
+                },
+              })
+            )
+          );
         }
       }
 
       return emp;
-    });
+    }, { maxWait: 10000, timeout: 20000 });
     await logAudit({ userId: req.user.id, action: "UPDATE_EMPLOYEE", entityType: "Employee", entityId: updated.id });
     res.json({ success: true, data: updated });
   } catch (err) {

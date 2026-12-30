@@ -19,6 +19,22 @@ const errorHandler = (err, req, res, next) => {
       : `Payload too large. Maximum file upload size is ${MAX_FILE_SIZE_MB}MB per file.`;
   }
 
+  // Prisma errors
+  if (err.code === "P2025") {
+    statusCode = 404;
+    message = "Requested record was not found.";
+  } else if (err.code === "P2002") {
+    statusCode = 409;
+    const target = Array.isArray(err.meta?.target) ? err.meta.target.join(", ") : "field";
+    message = `Duplicate value for ${target}.`;
+  } else if (err.code === "P2003") {
+    statusCode = 400;
+    message = "Invalid reference identifier.";
+  } else if (err.code === "P2028") {
+    statusCode = 503;
+    message = "Database transaction timed out. Please try again.";
+  }
+
   // Mongoose CastError (invalid ObjectId)
   if (err.name === "CastError") {
     statusCode = 400;
