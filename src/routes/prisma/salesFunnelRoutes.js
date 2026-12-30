@@ -6,6 +6,7 @@ const { Prisma } = require("@prisma/client");
 const prisma = require("../../config/prisma");
 const { requireAuth, requireRoles } = require("../../middleware/rbac");
 const { logAudit } = require("../../utils/auditLogger");
+const { persistUploadedFile } = require("../../utils/fileStorage");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -772,7 +773,7 @@ router.post("/leads/:id/floor-plan", floorPlanUpload.single("file"), async (req,
     if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
     if (!req.file) return res.status(400).json({ success: false, message: "Floor plan file (PDF, JPG, JPEG, PNG) is required." });
 
-    const fileUrl = `/uploads/sales-funnel/${req.file.filename}`;
+    const fileUrl = persistUploadedFile(req.file, `/uploads/sales-funnel/${req.file.filename}`);
     const actor = req.user?.name || req.user?.email || "Admin";
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -813,7 +814,9 @@ router.post("/leads/:id/presentation", presentationUpload.single("file"), async 
     const existing = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
     if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
 
-    const fileUrl = req.file ? `/uploads/sales-funnel/${req.file.filename}` : existing.presentationUrl;
+    const fileUrl = req.file
+      ? persistUploadedFile(req.file, `/uploads/sales-funnel/${req.file.filename}`)
+      : existing.presentationUrl;
     const fileName = req.file ? req.file.originalname : req.body.presentationName || existing.presentationName || "Presentation Deck";
 
     const updated = await prisma.lead.update({

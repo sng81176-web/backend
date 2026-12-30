@@ -5,6 +5,7 @@ const multer = require("multer");
 const prisma = require("../../config/prisma");
 const { requireAuth, requireRoles } = require("../../middleware/rbac");
 const { logAudit } = require("../../utils/auditLogger");
+const { persistUploadedFile } = require("../../utils/fileStorage");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -209,11 +210,12 @@ router.post("/projects/:id/documents", dipUpload.single("file"), async (req, res
     if (!req.file) return res.status(400).json({ success: false, message: "Document file is required." });
 
     const stageNumber = Number(req.body.stageNumber || project.dipStage || 1);
+    const fileUrl = persistUploadedFile(req.file, `/uploads/dip/${req.file.filename}`);
     const doc = await prisma.dipDocument.create({
       data: {
         projectId: project.id,
         stageNumber,
-        fileUrl: `/uploads/dip/${req.file.filename}`,
+        fileUrl,
         fileName: req.file.originalname,
         uploadedBy: req.user?.name || req.user?.email || "Admin",
       },

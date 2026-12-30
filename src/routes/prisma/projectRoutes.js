@@ -7,6 +7,7 @@ const prisma = require("../../config/prisma");
 const { requireAuth, requireRoles } = require("../../middleware/rbac");
 const { parsePagination, buildPageMeta } = require("../../utils/pagination");
 const { logAudit } = require("../../utils/auditLogger");
+const { persistUploadedFile } = require("../../utils/fileStorage");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -400,7 +401,10 @@ router.post(
       if (!existing) return res.status(404).json({ success: false, message: "Task not found for this project." });
       if (!req.file) return res.status(400).json({ success: false, message: "Attachment file is required." });
 
-      const attachmentUrl = `/uploads/projects-workflow/${req.file.filename}`;
+      const attachmentUrl = persistUploadedFile(
+        req.file,
+        `/uploads/projects-workflow/${req.file.filename}`
+      );
       const updated = await prisma.projectWorkflowTask.update({
         where: { id: existing.id },
         data: {
@@ -448,7 +452,7 @@ router.post(
           prisma.projectSitePhoto.create({
             data: {
               projectId: project.id,
-              photoUrl: `/uploads/projects-workflow/${f.filename}`,
+              photoUrl: persistUploadedFile(f, `/uploads/projects-workflow/${f.filename}`),
               photoName: f.originalname,
               capturedAt: isNaN(capturedAt.getTime()) ? new Date() : capturedAt,
               latitude,
