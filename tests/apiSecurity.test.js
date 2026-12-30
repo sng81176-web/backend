@@ -98,15 +98,41 @@ test("CORS blocks unauthorized origins", async () => {
   assert.equal(res.headers.get("access-control-allow-origin"), null);
 });
 
-test("RBAC blocks EMPLOYEE from Finance/Quotation routes with 403", async (t) => {
-  if (!employeeToken) {
-    t.skip("No EMPLOYEE-only user in DB to test RBAC 403");
+const { requireRoles } = require("../src/middleware/rbac");
+
+test("RBAC blocks EMPLOYEE or unprivileged roles from restricted routes with 403", async () => {
+  if (employeeToken) {
+    const res = await fetch(`${baseUrl}/api/quotations`, {
+      headers: { Authorization: `Bearer ${employeeToken}` },
+    });
+    assert.equal(res.status, 403);
     return;
   }
-  const res = await fetch(`${baseUrl}/api/quotations`, {
-    headers: { Authorization: `Bearer ${employeeToken}` },
-  });
-  assert.equal(res.status, 403);
+
+  // Fallback: verify requireRoles middleware directly when DB has no EMPLOYEE-only user
+  let statusCode = null;
+  let body = null;
+  let nextCalled = false;
+  const mockRes = {
+    status(code) {
+      statusCode = code;
+      return this;
+    },
+    json(payload) {
+      body = payload;
+      return this;
+    },
+  };
+  requireRoles("ADMIN", "MANAGER")(
+    { userRoleNames: ["EMPLOYEE"] },
+    mockRes,
+    () => {
+      nextCalled = true;
+    },
+  );
+  assert.equal(nextCalled, false);
+  assert.equal(statusCode, 403);
+  assert.equal(body?.success, false);
 });
 
 test("Input validation rejects POST /api/sales-funnel/leads without mandatory city", async () => {

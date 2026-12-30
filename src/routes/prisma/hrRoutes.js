@@ -14,7 +14,7 @@ const createEmpSchema = z.object({
   fullName: z.string().min(2).optional(),
   name: z.string().min(2).optional(),
   email: z.string().email().optional().or(z.literal("")),
-  password: z.string().min(6).optional(),
+  password: z.string().min(6).optional().or(z.literal("")),
   phone: z.string().optional(),
   departmentId: z.string().uuid().optional().nullable(),
   department: z.string().optional().nullable(),
@@ -25,6 +25,9 @@ const createEmpSchema = z.object({
   workingHours: z.coerce.number().min(0).optional(),
   roleName: z.string().optional(),
   role: z.string().optional(),
+  status: z.string().optional(),
+  isAdminPanelEnabled: z.boolean().optional(),
+  permissions: z.record(z.any()).optional(),
 });
 
 // ── Employees ────────────────────────────────────────────────────────────────
@@ -58,22 +61,47 @@ router.get("/employees", requireRoles("ADMIN", "HR", "MANAGER"), async (req, res
         include: {
           department: true,
           manager: { select: { id: true, fullName: true, employeeCode: true } },
-          user: { select: { email: true, status: true, userRoles: { include: { role: true } } } },
+          user: {
+            select: {
+              email: true,
+              status: true,
+              userRoles: { include: { role: { include: { permissions: true } } } },
+            },
+          },
         },
       }),
       prisma.employee.count({ where }),
     ]);
 
-    const safeItems = items.map((e) => ({
-      ...e,
-      _id: e.id,
-      name: e.fullName,
-      email: e.user?.email || "",
-      role: e.user?.userRoles?.[0]?.role?.name || "EMPLOYEE",
-      employeeId: e.employeeCode,
-      department: e.department?.name || "",
-      salary: isRestrictedSalary ? undefined : e.salary,
-    }));
+    const safeItems = items.map((e) => {
+      const roleName = e.user?.userRoles?.[0]?.role?.name || "EMPLOYEE";
+      const permissions = {};
+      (e.user?.userRoles || []).forEach((ur) => {
+        (ur.role?.permissions || []).forEach((p) => {
+          permissions[p.module] = {
+            view: p.canView,
+            create: p.canCreate,
+            edit: p.canEdit,
+            delete: p.canDelete,
+            export: p.canExport,
+          };
+        });
+      });
+      const userStatus = e.user?.status || e.status || "ACTIVE";
+      return {
+        ...e,
+        _id: e.id,
+        name: e.fullName,
+        email: e.user?.email || "",
+        role: roleName,
+        status: userStatus,
+        isAdminPanelEnabled: userStatus === "ACTIVE" && roleName !== "EMPLOYEE",
+        permissions,
+        employeeId: e.employeeCode,
+        department: e.department?.name || "",
+        salary: isRestrictedSalary ? undefined : e.salary,
+      };
+    });
     res.json({ success: true, data: safeItems, employees: safeItems, meta: buildPageMeta(total, page, limit) });
   } catch (err) {
     next(err);
@@ -119,19 +147,49 @@ router.post("/employees", requireRoles("ADMIN", "HR", "MANAGER"), validateBody(c
 
     const count = await prisma.employee.count();
     const employeeCode = `EMP${String(count + 1).padStart(3, "0")}`;
+    const targetStatus = String(req.body.status || "ACTIVE").toUpperCase() === "INACTIVE" ? "INACTIVE" : "ACTIVE";
+    const rawPassword =
+      (req.body.password || "").trim() ||
+      `Aru#${Math.random().toString(36).slice(-6)}!`;
 
     const created = await prisma.$transaction(async (tx) => {
       let userId = null;
+      let assignedRoleName = "EMPLOYEE";
       if (emailNorm) {
         const targetRole = String(req.body.roleName || req.body.role || "EMPLOYEE").trim().toUpperCase();
+        assignedRoleName = targetRole;
         const role = await tx.role.upsert({
           where: { name: targetRole },
           update: {},
           create: { name: targetRole },
         });
-        const passwordHash = await bcrypt.hash(req.body.password || "Welcome@123", 12);
+        if (req.body.permissions && typeof req.body.permissions === "object") {
+          for (const [mod, perms] of Object.entries(req.body.permissions)) {
+            if (!perms || typeof perms !== "object") continue;
+            await tx.rolePermission.upsert({
+              where: { roleId_module: { roleId: role.id, module: mod } },
+              update: {
+                canView: perms.view !== false,
+                canCreate: Boolean(perms.create),
+                canEdit: Boolean(perms.edit),
+                canDelete: Boolean(perms.delete),
+                canExport: Boolean(perms.export),
+              },
+              create: {
+                roleId: role.id,
+                module: mod,
+                canView: perms.view !== false,
+                canCreate: Boolean(perms.create),
+                canEdit: Boolean(perms.edit),
+                canDelete: Boolean(perms.delete),
+                canExport: Boolean(perms.export),
+              },
+            });
+          }
+        }
+        const passwordHash = await bcrypt.hash(rawPassword, 12);
         const user = await tx.user.create({
-          data: { name: fullName, email: emailNorm, passwordHash },
+          data: { name: fullName, email: emailNorm, passwordHash, status: targetStatus },
         });
         await tx.userRole.create({ data: { userId: user.id, roleId: role.id } });
         userId = user.id;
@@ -148,7 +206,7 @@ router.post("/employees", requireRoles("ADMIN", "HR", "MANAGER"), validateBody(c
         departmentId = dept.id;
       }
 
-      return tx.employee.create({
+      const emp = await tx.employee.create({
         data: {
           userId,
           employeeCode,
@@ -159,13 +217,21 @@ router.post("/employees", requireRoles("ADMIN", "HR", "MANAGER"), validateBody(c
           designation: req.body.designation || null,
           joiningDate: req.body.joiningDate ? new Date(req.body.joiningDate) : undefined,
           salary: req.body.salary || 0,
+          status: targetStatus,
         },
         include: { department: true },
       });
+      return { emp, assignedRoleName };
     });
 
-    await logAudit({ userId: req.user.id, action: "CREATE_EMPLOYEE", entityType: "Employee", entityId: created.id });
-    res.status(201).json({ success: true, data: created });
+    await logAudit({ userId: req.user.id, action: "CREATE_EMPLOYEE", entityType: "Employee", entityId: created.emp.id });
+    res.status(201).json({
+      success: true,
+      data: created.emp,
+      credentials: emailNorm
+        ? { email: emailNorm, password: rawPassword, role: created.assignedRoleName }
+        : null,
+    });
   } catch (err) {
     next(err);
   }
@@ -173,19 +239,37 @@ router.post("/employees", requireRoles("ADMIN", "HR", "MANAGER"), validateBody(c
 
 router.put("/employees/:id", requireRoles("ADMIN", "HR"), async (req, res, next) => {
   try {
+    const nextName = (req.body.fullName || req.body.name || "").trim() || undefined;
+    const nextStatus =
+      req.body.status !== undefined
+        ? String(req.body.status).toUpperCase() === "INACTIVE"
+          ? "INACTIVE"
+          : "ACTIVE"
+        : undefined;
+
     const updated = await prisma.$transaction(async (tx) => {
       const emp = await tx.employee.update({
         where: { id: req.params.id },
         data: {
-          fullName: req.body.fullName,
-          phone: req.body.phone,
-          departmentId: req.body.departmentId,
-          managerId: req.body.managerId,
-          designation: req.body.designation,
-          salary: req.body.salary,
-          status: req.body.status,
+          ...(nextName ? { fullName: nextName } : {}),
+          ...(req.body.phone !== undefined ? { phone: req.body.phone } : {}),
+          ...(req.body.departmentId !== undefined ? { departmentId: req.body.departmentId } : {}),
+          ...(req.body.managerId !== undefined ? { managerId: req.body.managerId } : {}),
+          ...(req.body.designation !== undefined ? { designation: req.body.designation } : {}),
+          ...(req.body.salary !== undefined ? { salary: req.body.salary } : {}),
+          ...(nextStatus ? { status: nextStatus } : {}),
         },
       });
+
+      if (emp.userId && (nextName || nextStatus)) {
+        await tx.user.update({
+          where: { id: emp.userId },
+          data: {
+            ...(nextName ? { name: nextName } : {}),
+            ...(nextStatus ? { status: nextStatus, ...(nextStatus === "INACTIVE" ? { refreshTokenHash: null } : {}) } : {}),
+          },
+        });
+      }
 
       const requestedRole = (req.body.roleName || req.body.role || "").trim().toUpperCase();
       if (requestedRole && emp.userId) {
@@ -196,12 +280,88 @@ router.put("/employees/:id", requireRoles("ADMIN", "HR"), async (req, res, next)
         });
         await tx.userRole.deleteMany({ where: { userId: emp.userId } });
         await tx.userRole.create({ data: { userId: emp.userId, roleId: role.id } });
+
+        if (req.body.permissions && typeof req.body.permissions === "object") {
+          for (const [mod, perms] of Object.entries(req.body.permissions)) {
+            if (!perms || typeof perms !== "object") continue;
+            await tx.rolePermission.upsert({
+              where: { roleId_module: { roleId: role.id, module: mod } },
+              update: {
+                canView: perms.view !== false,
+                canCreate: Boolean(perms.create),
+                canEdit: Boolean(perms.edit),
+                canDelete: Boolean(perms.delete),
+                canExport: Boolean(perms.export),
+              },
+              create: {
+                roleId: role.id,
+                module: mod,
+                canView: perms.view !== false,
+                canCreate: Boolean(perms.create),
+                canEdit: Boolean(perms.edit),
+                canDelete: Boolean(perms.delete),
+                canExport: Boolean(perms.export),
+              },
+            });
+          }
+        }
       }
 
       return emp;
     });
     await logAudit({ userId: req.user.id, action: "UPDATE_EMPLOYEE", entityType: "Employee", entityId: updated.id });
     res.json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch("/employees/:id/reset-password", requireRoles("ADMIN", "HR"), async (req, res, next) => {
+  try {
+    const newPassword = String(req.body.newPassword || req.body.password || "").trim();
+    if (newPassword.length < 6) {
+      return res.status(400).json({ success: false, message: "Password must be at least 6 characters." });
+    }
+    const emp = await prisma.employee.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!emp || !emp.userId) {
+      return res.status(404).json({ success: false, message: "User account not found for this employee." });
+    }
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    await prisma.user.update({
+      where: { id: emp.userId },
+      data: { passwordHash, refreshTokenHash: null },
+    });
+    await logAudit({ userId: req.user.id, action: "RESET_USER_PASSWORD", entityType: "User", entityId: emp.userId });
+    res.json({ success: true, message: "Password reset successfully." });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch("/employees/:id/panel-access", requireRoles("ADMIN", "HR"), async (req, res, next) => {
+  try {
+    const enabled = Boolean(req.body.isAdminPanelEnabled);
+    const nextStatus = enabled ? "ACTIVE" : "INACTIVE";
+    const emp = await prisma.employee.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!emp) return res.status(404).json({ success: false, message: "User not found." });
+
+    await prisma.$transaction(async (tx) => {
+      await tx.employee.update({ where: { id: emp.id }, data: { status: nextStatus } });
+      if (emp.userId) {
+        await tx.user.update({
+          where: { id: emp.userId },
+          data: { status: nextStatus, ...(!enabled ? { refreshTokenHash: null } : {}) },
+        });
+      }
+    });
+
+    await logAudit({
+      userId: req.user.id,
+      action: enabled ? "ACTIVATE_USER" : "DEACTIVATE_USER",
+      entityType: "Employee",
+      entityId: emp.id,
+    });
+    res.json({ success: true, status: nextStatus, isAdminPanelEnabled: enabled });
   } catch (err) {
     next(err);
   }
@@ -215,6 +375,32 @@ router.delete("/employees/:id", requireRoles("ADMIN", "HR"), async (req, res, ne
     });
     await logAudit({ userId: req.user.id, action: "DELETE_EMPLOYEE", entityType: "Employee", entityId: req.params.id });
     res.json({ success: true, message: "Employee deactivated" });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/employees/:id/restore", requireRoles("ADMIN", "HR"), async (req, res, next) => {
+  try {
+    const emp = await prisma.employee.findUnique({ where: { id: req.params.id } });
+    if (!emp) return res.status(404).json({ success: false, message: "Employee not found." });
+
+    const restored = await prisma.$transaction(async (tx) => {
+      const updatedEmp = await tx.employee.update({
+        where: { id: emp.id },
+        data: { deletedAt: null, status: "ACTIVE" },
+      });
+      if (emp.userId) {
+        await tx.user.update({
+          where: { id: emp.userId },
+          data: { deletedAt: null, status: "ACTIVE" },
+        });
+      }
+      return updatedEmp;
+    });
+
+    await logAudit({ userId: req.user.id, action: "RESTORE_EMPLOYEE", entityType: "Employee", entityId: emp.id });
+    res.json({ success: true, message: "Employee restored successfully.", data: restored });
   } catch (err) {
     next(err);
   }
