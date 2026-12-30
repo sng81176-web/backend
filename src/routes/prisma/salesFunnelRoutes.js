@@ -52,6 +52,27 @@ const FUNNEL_STAGES = [
   "LOST",
 ];
 
+const ASSIGNED_TO_SELECT = {
+  id: true,
+  fullName: true,
+  employeeCode: true,
+  designation: true,
+  user: {
+    select: {
+      userRoles: {
+        include: {
+          role: { select: { name: true } },
+        },
+      },
+    },
+  },
+};
+
+function isAdminOrSuperAdmin(req) {
+  const roles = (req.userRoleNames || []).map((r) => String(r).toUpperCase());
+  return roles.includes("SUPER_ADMIN") || roles.includes("ADMIN");
+}
+
 function parseMoney(val) {
   if (val === "" || val === null || val === undefined) return null;
   const n = Number(val);
@@ -128,6 +149,18 @@ function serializeLead(l) {
     estimatedValue: l.estimatedBudget !== null && l.estimatedBudget !== undefined ? Number(l.estimatedBudget) : 0,
     estimatedBudget: l.estimatedBudget !== null && l.estimatedBudget !== undefined ? Number(l.estimatedBudget) : null,
     finalValue: l.finalValue !== null && l.finalValue !== undefined ? Number(l.finalValue) : null,
+    assignedToId: l.assignedToId || null,
+    assignedTo: l.assignedTo
+      ? {
+          id: l.assignedTo.id,
+          fullName: l.assignedTo.fullName,
+          employeeCode: l.assignedTo.employeeCode,
+          designation: l.assignedTo.designation || "",
+          role: l.assignedTo.user?.userRoles?.[0]?.role?.name || "",
+        }
+      : null,
+    assignedToName: l.assignedTo?.fullName || "",
+    assignedToRole: l.assignedTo?.user?.userRoles?.[0]?.role?.name || "",
     quotations,
     boqDetails: latestBoq
       ? {
@@ -151,6 +184,39 @@ function serializeLead(l) {
   };
 }
 
+// ── 0. List Assignable Team Members (All active employees/admins with roles) ─
+router.get("/assignees", async (_req, res, next) => {
+  try {
+    const employees = await prisma.employee.findMany({
+      where: { deletedAt: null, status: "ACTIVE" },
+      orderBy: { fullName: "asc" },
+      select: {
+        id: true,
+        fullName: true,
+        employeeCode: true,
+        designation: true,
+        user: {
+          select: {
+            email: true,
+            userRoles: { include: { role: { select: { name: true } } } },
+          },
+        },
+      },
+    });
+    const data = employees.map((e) => ({
+      id: e.id,
+      fullName: e.fullName,
+      employeeCode: e.employeeCode,
+      designation: e.designation || "",
+      email: e.user?.email || "",
+      role: e.user?.userRoles?.[0]?.role?.name || "EMPLOYEE",
+    }));
+    res.json({ success: true, data, assignees: data });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ── 1. Get All Leads + 8-Stage Counts ────────────────────────────────────────
 router.get("/leads", async (req, res, next) => {
   try {
@@ -159,6 +225,19 @@ router.get("/leads", async (req, res, next) => {
     const startDate = req.query.startDate ? new Date(req.query.startDate) : null;
     const endDate = req.query.endDate ? new Date(req.query.endDate) : null;
     if (endDate) endDate.setHours(23, 59, 59, 999);
+
+    const isAdmin = isAdminOrSuperAdmin(req);
+    const assignedToFilterParam = (req.query.assignedToId || "").trim();
+    let visibilityFilter = {};
+    if (!isAdmin) {
+      visibilityFilter = {
+        assignedToId: req.user.employee?.id || "00000000-0000-0000-0000-000000000000",
+      };
+    } else if (assignedToFilterParam === "UNASSIGNED") {
+      visibilityFilter = { assignedToId: null };
+    } else if (assignedToFilterParam) {
+      visibilityFilter = { assignedToId: assignedToFilterParam };
+    }
 
     const dateFilter =
       startDate || endDate
@@ -172,6 +251,7 @@ router.get("/leads", async (req, res, next) => {
 
     const where = {
       deletedAt: null,
+      ...visibilityFilter,
       ...dateFilter,
       ...(stage && FUNNEL_STAGES.includes(stage) ? { status: stage } : {}),
       ...(search
@@ -200,13 +280,14 @@ router.get("/leads", async (req, res, next) => {
         include: {
           source: true,
           customer: true,
+          assignedTo: { select: ASSIGNED_TO_SELECT },
           quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
           stageHistory: { orderBy: { createdAt: "desc" }, take: 10 },
         },
       }),
       prisma.lead.groupBy({
         by: ["status"],
-        where: { deletedAt: null, ...dateFilter },
+        where: { deletedAt: null, ...visibilityFilter, ...dateFilter },
         _count: { id: true },
       }),
     ]);
@@ -236,6 +317,7 @@ async function handleStageFetch(stage, res, next) {
       include: {
         source: true,
         customer: true,
+        assignedTo: { select: ASSIGNED_TO_SELECT },
         quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
       },
     });
@@ -328,11 +410,15 @@ router.get("/leads/:id", async (req, res, next) => {
       include: {
         source: true,
         customer: true,
+        assignedTo: { select: ASSIGNED_TO_SELECT },
         quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
         stageHistory: { orderBy: { createdAt: "desc" } },
       },
     });
     if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!isAdminOrSuperAdmin(req) && lead.assignedToId !== req.user.employee?.id) {
+      return res.status(403).json({ success: false, message: "You can only access leads assigned to you." });
+    }
     const serialized = serializeLead(lead);
     res.json({ success: true, data: serialized, lead: serialized });
   } catch (err) {
@@ -456,11 +542,14 @@ router.put("/leads/:id", async (req, res, next) => {
     if (req.body.finalValue !== undefined) {
       data.finalValue = parseMoney(req.body.finalValue);
     }
+    if (req.body.assignedToId !== undefined) {
+      data.assignedToId = req.body.assignedToId ? String(req.body.assignedToId).trim() : null;
+    }
 
     const updated = await prisma.lead.update({
       where: { id: req.params.id },
       data,
-      include: { source: true, customer: true, quotations: { where: { deletedAt: null } } },
+      include: { source: true, customer: true, assignedTo: { select: ASSIGNED_TO_SELECT }, quotations: { where: { deletedAt: null } } },
     });
     const serialized = serializeLead(updated);
     res.json({ success: true, data: serialized, lead: serialized });
@@ -504,12 +593,19 @@ router.patch("/leads/:id/status", async (req, res, next) => {
         ...(nextStatus === "WON"
           ? {
               wonAt: new Date(),
+              lostAt: null,
               convertedAt: new Date(),
               convertedByName: actor,
               finalValue: parseMoney(req.body.finalValue ?? existing.finalValue ?? existing.estimatedBudget),
             }
-          : {}),
-        ...(nextStatus === "LOST" ? { lostAt: new Date() } : {}),
+          : existing.status === "WON"
+            ? { wonAt: null }
+            : {}),
+        ...(nextStatus === "LOST"
+          ? { lostAt: new Date(), wonAt: null }
+          : existing.status === "LOST"
+            ? { lostAt: null }
+            : {}),
       };
 
       // If WON and no Customer linked yet, create Customer automatically for DIP / CRM
@@ -529,7 +625,7 @@ router.patch("/leads/:id/status", async (req, res, next) => {
       const lead = await tx.lead.update({
         where: { id: existing.id },
         data: updateData,
-        include: { customer: true, quotations: { where: { deletedAt: null } } },
+        include: { source: true, customer: true, assignedTo: { select: ASSIGNED_TO_SELECT }, quotations: { where: { deletedAt: null } } },
       });
 
       await tx.leadStageHistory.create({
@@ -546,6 +642,50 @@ router.patch("/leads/:id/status", async (req, res, next) => {
     });
 
     await logAudit({ userId: req.user.id, action: `FUNNEL_STAGE_${nextStatus}`, entityType: "Lead", entityId: existing.id });
+    const serialized = serializeLead(updated);
+    res.json({ success: true, data: serialized, lead: serialized });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── 8b. Assign / Unassign Lead to Employee ───────────────────────────────────
+router.patch("/leads/:id/assign", async (req, res, next) => {
+  try {
+    const existing = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!isAdminOrSuperAdmin(req) && existing.assignedToId !== req.user.employee?.id) {
+      return res.status(403).json({ success: false, message: "You can only assign leads assigned to you." });
+    }
+
+    const assignedToId = req.body.assignedToId ? String(req.body.assignedToId).trim() : null;
+    if (assignedToId) {
+      const emp = await prisma.employee.findFirst({
+        where: { id: assignedToId, deletedAt: null },
+        select: { id: true, fullName: true },
+      });
+      if (!emp) {
+        return res.status(404).json({ success: false, message: "Selected employee not found." });
+      }
+    }
+
+    const updated = await prisma.lead.update({
+      where: { id: existing.id },
+      data: { assignedToId },
+      include: {
+        source: true,
+        customer: true,
+        assignedTo: { select: ASSIGNED_TO_SELECT },
+        quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
+      },
+    });
+
+    await logAudit({
+      userId: req.user.id,
+      action: assignedToId ? "FUNNEL_LEAD_ASSIGNED" : "FUNNEL_LEAD_UNASSIGNED",
+      entityType: "Lead",
+      entityId: existing.id,
+    });
     const serialized = serializeLead(updated);
     res.json({ success: true, data: serialized, lead: serialized });
   } catch (err) {

@@ -123,15 +123,17 @@ router.post("/employees", requireRoles("ADMIN", "HR", "MANAGER"), validateBody(c
     const created = await prisma.$transaction(async (tx) => {
       let userId = null;
       if (emailNorm) {
-        const targetRole = req.body.roleName || req.body.role || "EMPLOYEE";
-        const role = await tx.role.findUnique({ where: { name: targetRole } });
+        const targetRole = String(req.body.roleName || req.body.role || "EMPLOYEE").trim().toUpperCase();
+        const role = await tx.role.upsert({
+          where: { name: targetRole },
+          update: {},
+          create: { name: targetRole },
+        });
         const passwordHash = await bcrypt.hash(req.body.password || "Welcome@123", 12);
         const user = await tx.user.create({
           data: { name: fullName, email: emailNorm, passwordHash },
         });
-        if (role) {
-          await tx.userRole.create({ data: { userId: user.id, roleId: role.id } });
-        }
+        await tx.userRole.create({ data: { userId: user.id, roleId: role.id } });
         userId = user.id;
       }
 
@@ -171,17 +173,32 @@ router.post("/employees", requireRoles("ADMIN", "HR", "MANAGER"), validateBody(c
 
 router.put("/employees/:id", requireRoles("ADMIN", "HR"), async (req, res, next) => {
   try {
-    const updated = await prisma.employee.update({
-      where: { id: req.params.id },
-      data: {
-        fullName: req.body.fullName,
-        phone: req.body.phone,
-        departmentId: req.body.departmentId,
-        managerId: req.body.managerId,
-        designation: req.body.designation,
-        salary: req.body.salary,
-        status: req.body.status,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const emp = await tx.employee.update({
+        where: { id: req.params.id },
+        data: {
+          fullName: req.body.fullName,
+          phone: req.body.phone,
+          departmentId: req.body.departmentId,
+          managerId: req.body.managerId,
+          designation: req.body.designation,
+          salary: req.body.salary,
+          status: req.body.status,
+        },
+      });
+
+      const requestedRole = (req.body.roleName || req.body.role || "").trim().toUpperCase();
+      if (requestedRole && emp.userId) {
+        const role = await tx.role.upsert({
+          where: { name: requestedRole },
+          update: {},
+          create: { name: requestedRole },
+        });
+        await tx.userRole.deleteMany({ where: { userId: emp.userId } });
+        await tx.userRole.create({ data: { userId: emp.userId, roleId: role.id } });
+      }
+
+      return emp;
     });
     await logAudit({ userId: req.user.id, action: "UPDATE_EMPLOYEE", entityType: "Employee", entityId: updated.id });
     res.json({ success: true, data: updated });

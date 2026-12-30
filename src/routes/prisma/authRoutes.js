@@ -20,8 +20,11 @@ function getPrimaryRole(user) {
 
 function signTokens(user) {
   const payload = { id: user.id, role: getPrimaryRole(user) };
-  const token = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: "15m" });
-  const refreshToken = jwt.sign(payload, process.env.JWT_REFRESH_SECRET, { expiresIn: "7d" });
+  const refreshSecret = process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET;
+  const token = jwt.sign(payload, process.env.JWT_SECRET, {
+    expiresIn: process.env.JWT_EXPIRES_IN || "7d",
+  });
+  const refreshToken = jwt.sign(payload, refreshSecret, { expiresIn: "30d" });
   return { token, refreshToken };
 }
 
@@ -87,7 +90,8 @@ router.post("/refresh", async (req, res) => {
   try {
     const { refreshToken } = req.body || {};
     if (!refreshToken) return res.status(401).json({ success: false, message: "Refresh token required" });
-    const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
+    const refreshSecret = process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET;
+    const decoded = jwt.verify(refreshToken, refreshSecret);
     const user = await prisma.user.findFirst({
       where: { id: decoded.id, deletedAt: null },
       include: { userRoles: { include: { role: { include: { permissions: true } } } }, employee: true },
