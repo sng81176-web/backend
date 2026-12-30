@@ -164,28 +164,32 @@ router.post("/employees", requireRoles("ADMIN", "HR", "MANAGER"), validateBody(c
           create: { name: targetRole },
         });
         if (req.body.permissions && typeof req.body.permissions === "object") {
-          for (const [mod, perms] of Object.entries(req.body.permissions)) {
-            if (!perms || typeof perms !== "object") continue;
-            await tx.rolePermission.upsert({
-              where: { roleId_module: { roleId: role.id, module: mod } },
-              update: {
-                canView: perms.view !== false,
-                canCreate: Boolean(perms.create),
-                canEdit: Boolean(perms.edit),
-                canDelete: Boolean(perms.delete),
-                canExport: Boolean(perms.export),
-              },
-              create: {
-                roleId: role.id,
-                module: mod,
-                canView: perms.view !== false,
-                canCreate: Boolean(perms.create),
-                canEdit: Boolean(perms.edit),
-                canDelete: Boolean(perms.delete),
-                canExport: Boolean(perms.export),
-              },
-            });
-          }
+          const permEntries = Object.entries(req.body.permissions).filter(
+            ([, perms]) => perms && typeof perms === "object"
+          );
+          await Promise.all(
+            permEntries.map(([mod, perms]) =>
+              tx.permission.upsert({
+                where: { roleId_module: { roleId: role.id, module: mod } },
+                update: {
+                  canView: perms.view !== false,
+                  canCreate: Boolean(perms.create),
+                  canEdit: Boolean(perms.edit),
+                  canDelete: Boolean(perms.delete),
+                  canExport: Boolean(perms.export),
+                },
+                create: {
+                  roleId: role.id,
+                  module: mod,
+                  canView: perms.view !== false,
+                  canCreate: Boolean(perms.create),
+                  canEdit: Boolean(perms.edit),
+                  canDelete: Boolean(perms.delete),
+                  canExport: Boolean(perms.export),
+                },
+              })
+            )
+          );
         }
         const passwordHash = await bcrypt.hash(rawPassword, 12);
         const user = await tx.user.create({
@@ -287,7 +291,7 @@ router.put("/employees/:id", requireRoles("ADMIN", "HR"), async (req, res, next)
           );
           await Promise.all(
             permEntries.map(([mod, perms]) =>
-              tx.rolePermission.upsert({
+              tx.permission.upsert({
                 where: { roleId_module: { roleId: role.id, module: mod } },
                 update: {
                   canView: perms.view !== false,
