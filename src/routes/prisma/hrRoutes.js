@@ -209,7 +209,7 @@ router.post("/employees", requireRoles("ADMIN", "HR", "MANAGER"), validateBody(c
         });
         departmentId = dept.id;
       }
-
+      
       const emp = await tx.employee.create({
         data: {
           userId,
@@ -241,60 +241,94 @@ router.post("/employees", requireRoles("ADMIN", "HR", "MANAGER"), validateBody(c
   }
 });
 
+async function withPgRetry(fn, retries = 2) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = String(err?.message || "");
+      const isReset =
+        err?.code === "P1017" ||
+        err?.code === "P1001" ||
+        msg.includes("10054") ||
+        msg.includes("ECONNRESET") ||
+        msg.includes("ConnectionReset");
+      if (isReset && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 router.put("/employees/:id", requireRoles("ADMIN", "HR"), async (req, res, next) => {
   try {
     const nextName = (req.body.fullName || req.body.name || "").trim() || undefined;
+    const nextEmail = req.body.email ? String(req.body.email).trim().toLowerCase() : undefined;
     const nextStatus =
       req.body.status !== undefined
         ? String(req.body.status).toUpperCase() === "INACTIVE"
           ? "INACTIVE"
           : "ACTIVE"
-        : undefined;
+        : req.body.isAdminPanelEnabled === false
+          ? "INACTIVE"
+          : undefined;
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const emp = await tx.employee.update({
-        where: { id: req.params.id },
-        data: {
-          ...(nextName ? { fullName: nextName } : {}),
-          ...(req.body.phone !== undefined ? { phone: req.body.phone } : {}),
-          ...(req.body.departmentId !== undefined ? { departmentId: req.body.departmentId } : {}),
-          ...(req.body.managerId !== undefined ? { managerId: req.body.managerId } : {}),
-          ...(req.body.designation !== undefined ? { designation: req.body.designation } : {}),
-          ...(req.body.salary !== undefined ? { salary: req.body.salary } : {}),
-          ...(nextStatus ? { status: nextStatus } : {}),
-        },
-      });
-
-      if (emp.userId && (nextName || nextStatus)) {
-        await tx.user.update({
-          where: { id: emp.userId },
+    const { emp, role } = await withPgRetry(() =>
+      prisma.$transaction(async (tx) => {
+        const empRecord = await tx.employee.update({
+          where: { id: req.params.id },
           data: {
-            ...(nextName ? { name: nextName } : {}),
-            ...(nextStatus ? { status: nextStatus, ...(nextStatus === "INACTIVE" ? { refreshTokenHash: null } : {}) } : {}),
+            ...(nextName ? { fullName: nextName } : {}),
+            ...(req.body.phone !== undefined ? { phone: req.body.phone } : {}),
+            ...(req.body.departmentId !== undefined ? { departmentId: req.body.departmentId } : {}),
+            ...(req.body.managerId !== undefined ? { managerId: req.body.managerId } : {}),
+            ...(req.body.designation !== undefined ? { designation: req.body.designation } : {}),
+            ...(req.body.salary !== undefined ? { salary: req.body.salary } : {}),
+            ...(nextStatus ? { status: nextStatus } : {}),
           },
         });
-      }
 
-      const requestedRole = (req.body.roleName || req.body.role || "").trim().toUpperCase();
-      if (requestedRole && emp.userId) {
-        const role = await tx.role.upsert({
-          where: { name: requestedRole },
-          update: {},
-          create: { name: requestedRole },
-        });
-        await tx.userRole.deleteMany({ where: { userId: emp.userId } });
-        await tx.userRole.create({ data: { userId: emp.userId, roleId: role.id } });
+        if (empRecord.userId && (nextName || nextEmail || nextStatus)) {
+          await tx.user.update({
+            where: { id: empRecord.userId },
+            data: {
+              ...(nextName ? { name: nextName } : {}),
+              ...(nextEmail ? { email: nextEmail } : {}),
+              ...(nextStatus ? { status: nextStatus, ...(nextStatus === "INACTIVE" ? { refreshTokenHash: null } : {}) } : {}),
+            },
+          });
+        }
 
-        if (req.body.permissions && typeof req.body.permissions === "object") {
-          const permEntries = Object.entries(req.body.permissions).filter(
-            ([, perms]) => perms && typeof perms === "object"
-          );
-          await Promise.all(
+        let roleRecord = null;
+        const requestedRole = (req.body.roleName || req.body.role || "").trim().toUpperCase();
+        if (requestedRole && empRecord.userId) {
+          roleRecord = await tx.role.upsert({
+            where: { name: requestedRole },
+            update: {},
+            create: { name: requestedRole },
+          });
+          await tx.userRole.deleteMany({ where: { userId: empRecord.userId } });
+          await tx.userRole.create({ data: { userId: empRecord.userId, roleId: roleRecord.id } });
+        }
+
+        return { emp: empRecord, role: roleRecord };
+      }, { maxWait: 10000, timeout: 20000 })
+    );
+
+    if (role && req.body.permissions && typeof req.body.permissions === "object") {
+      const permEntries = Object.entries(req.body.permissions).filter(
+        ([, perms]) => perms && typeof perms === "object"
+      );
+      if (permEntries.length > 0) {
+        await withPgRetry(() =>
+          prisma.$transaction(
             permEntries.map(([mod, perms]) =>
-              tx.permission.upsert({
+              prisma.permission.upsert({
                 where: { roleId_module: { roleId: role.id, module: mod } },
                 update: {
-                  canView: perms.view !== false,
+                  canView: Boolean(perms.view),
                   canCreate: Boolean(perms.create),
                   canEdit: Boolean(perms.edit),
                   canDelete: Boolean(perms.delete),
@@ -303,7 +337,7 @@ router.put("/employees/:id", requireRoles("ADMIN", "HR"), async (req, res, next)
                 create: {
                   roleId: role.id,
                   module: mod,
-                  canView: perms.view !== false,
+                  canView: Boolean(perms.view),
                   canCreate: Boolean(perms.create),
                   canEdit: Boolean(perms.edit),
                   canDelete: Boolean(perms.delete),
@@ -311,12 +345,12 @@ router.put("/employees/:id", requireRoles("ADMIN", "HR"), async (req, res, next)
                 },
               })
             )
-          );
-        }
+          )
+        );
       }
+    }
 
-      return emp;
-    }, { maxWait: 10000, timeout: 20000 });
+    const updated = emp;
     await logAudit({ userId: req.user.id, action: "UPDATE_EMPLOYEE", entityType: "Employee", entityId: updated.id });
     res.json({ success: true, data: updated });
   } catch (err) {
