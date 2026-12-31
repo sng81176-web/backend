@@ -456,6 +456,47 @@ router.post("/employees/:id/restore", requireRoles("ADMIN", "HR"), async (req, r
   }
 });
 
+router.post("/employees/:id/salary-setup", requireRoles("ADMIN", "HR", "ACCOUNTANT"), async (req, res, next) => {
+  try {
+    const basic = Number(req.body.basicSalary ?? 0);
+    const allowances = Number(req.body.allowances ?? 0);
+    const hra = Number(req.body.hra ?? 0);
+    if (!Number.isFinite(basic) || basic < 0 || !Number.isFinite(allowances) || allowances < 0 || !Number.isFinite(hra) || hra < 0) {
+      return res.status(400).json({ success: false, message: "Salary components must be valid non-negative numbers." });
+    }
+
+    const emp = await prisma.employee.findFirst({ where: { id: req.params.id, deletedAt: null } });
+    if (!emp) return res.status(404).json({ success: false, message: "Employee not found." });
+
+    const totalSalary = basic + allowances + hra;
+    const effectiveDate = req.body.effectiveFrom || new Date().toISOString().split("T")[0];
+
+    const updated = await prisma.employee.update({
+      where: { id: emp.id },
+      data: { salary: totalSalary },
+    });
+
+    await logAudit({
+      userId: req.user.id,
+      action: "SALARY_SETUP",
+      entityType: "Employee",
+      entityId: emp.id,
+      metadata: { basicSalary: basic, allowances, hra, effectiveFrom: effectiveDate, totalSalary },
+    });
+
+    res.json({
+      success: true,
+      message: "Salary configured successfully.",
+      data: {
+        ...updated,
+        salaryStructure: { basic, allowances, hra, effectiveDate },
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ── Departments ──────────────────────────────────────────────────────────────
 router.get("/departments", async (_req, res, next) => {
   try {
