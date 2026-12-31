@@ -376,8 +376,14 @@ router.get("/reports", async (req, res, next) => {
     const endDate = req.query.endDate ? new Date(req.query.endDate) : null;
     if (endDate) endDate.setHours(23, 59, 59, 999);
 
+    const isSuper = isSuperAdminUser(req);
+    const visibilityFilter = isSuper
+      ? {}
+      : { assignedToId: req.user.employee?.id || "00000000-0000-0000-0000-000000000000" };
+
     const where = {
       deletedAt: null,
+      ...visibilityFilter,
       ...(startDate || endDate
         ? {
             createdAt: {
