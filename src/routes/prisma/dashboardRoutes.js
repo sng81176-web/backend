@@ -8,9 +8,19 @@ router.use(requireAuth);
 const STATS_CACHE_TTL_MS = 20 * 1000;
 const statsCache = new Map();
 
+function invalidateDashboardCache() {
+  statsCache.clear();
+}
+
 router.get("/dashboard/stats", async (req, res, next) => {
   try {
-    const cacheKey = String(req.query.range || "30d");
+    const range = String(req.query.range || "30d");
+    const isSuper = (req.userRoleNames || []).map((r) => String(r).toUpperCase()).includes("SUPER_ADMIN");
+    const leadVisibilityWhere = isSuper
+      ? { deletedAt: null }
+      : { deletedAt: null, assignedToId: req.user.employee?.id || "00000000-0000-0000-0000-000000000000" };
+
+    const cacheKey = `${req.user.id}:${range}`;
     const cached = statsCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < STATS_CACHE_TTL_MS) {
       return res.json({ success: true, data: cached.data, cached: true });
@@ -32,8 +42,8 @@ router.get("/dashboard/stats", async (req, res, next) => {
     ] = await Promise.all([
       prisma.employee.count({ where: { deletedAt: null, status: "ACTIVE" } }),
       prisma.customer.count({ where: { deletedAt: null } }),
-      prisma.lead.count({ where: { deletedAt: null, createdAt: { gte: today } } }),
-      prisma.lead.groupBy({ by: ["status"], _count: { id: true }, where: { deletedAt: null } }),
+      prisma.lead.count({ where: { ...leadVisibilityWhere, createdAt: { gte: today } } }),
+      prisma.lead.groupBy({ by: ["status"], _count: { id: true }, where: leadVisibilityWhere }),
       prisma.quotation.groupBy({ by: ["status"], _count: { id: true }, where: { deletedAt: null } }),
       prisma.project.groupBy({ by: ["status"], _count: { id: true }, where: { deletedAt: null } }),
       prisma.task.groupBy({ by: ["status"], _count: { id: true }, where: { deletedAt: null } }),
@@ -224,4 +234,5 @@ router.get("/notifications", async (req, res, next) => {
   }
 });
 
+router.invalidateDashboardCache = invalidateDashboardCache;
 module.exports = router;

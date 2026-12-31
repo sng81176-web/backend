@@ -69,6 +69,15 @@ const ASSIGNED_TO_SELECT = {
   },
 };
 
+function isSuperAdminUser(req) {
+  const roles = (req.userRoleNames || []).map((r) => String(r).toUpperCase());
+  return roles.includes("SUPER_ADMIN");
+}
+
+function canAccessLead(req, lead) {
+  return isSuperAdminUser(req) || lead.assignedToId === req.user.employee?.id;
+}
+
 function isAdminOrSuperAdmin(req) {
   const roles = (req.userRoleNames || []).map((r) => String(r).toUpperCase());
   return roles.includes("SUPER_ADMIN") || roles.includes("ADMIN");
@@ -185,8 +194,8 @@ function serializeLead(l) {
   };
 }
 
-// ── 0. List Assignable Team Members (All active employees/admins with roles) ─
-router.get("/assignees", async (_req, res, next) => {
+// ── 0. List Assignable Team Members (Super Admin only) ──────────────────────
+router.get("/assignees", requireRoles("SUPER_ADMIN"), async (_req, res, next) => {
   try {
     const employees = await prisma.employee.findMany({
       where: { deletedAt: null, status: "ACTIVE" },
@@ -228,16 +237,10 @@ router.get("/leads", async (req, res, next) => {
     const endDate = req.query.endDate ? new Date(req.query.endDate) : null;
     if (endDate) endDate.setHours(23, 59, 59, 999);
 
-    const isAdmin = isAdminOrSuperAdmin(req);
-    const hasLeadsViewPermission = (req.user?.userRoles || []).some((ur) =>
-      (ur.role?.permissions || []).some(
-        (p) => (p.module === "crm_leads" || p.module === "crm") && p.canView === true
-      )
-    );
-    const canViewAllLeads = isAdmin || hasLeadsViewPermission;
+    const isSuper = isSuperAdminUser(req);
     const assignedToFilterParam = (req.query.assignedToId || "").trim();
     let visibilityFilter = {};
-    if (!canViewAllLeads) {
+    if (!isSuper) {
       visibilityFilter = {
         assignedToId: req.user.employee?.id || "00000000-0000-0000-0000-000000000000",
       };
@@ -326,13 +329,17 @@ router.get("/leads", async (req, res, next) => {
 });
 
 // ── 2. Stage-Specific Fetch Endpoints ────────────────────────────────────────
-async function handleStageFetch(stage, res, next) {
+async function handleStageFetch(req, stage, res, next) {
   try {
     if (!FUNNEL_STAGES.includes(stage)) {
       return res.status(400).json({ success: false, message: "Invalid sales funnel stage." });
     }
+    const isSuper = isSuperAdminUser(req);
+    const visibilityFilter = isSuper
+      ? {}
+      : { assignedToId: req.user.employee?.id || "00000000-0000-0000-0000-000000000000" };
     const leads = await prisma.lead.findMany({
-      where: { deletedAt: null, status: stage },
+      where: { deletedAt: null, status: stage, ...visibilityFilter },
       orderBy: { createdAt: "desc" },
       include: {
         source: true,
@@ -348,18 +355,18 @@ async function handleStageFetch(stage, res, next) {
   }
 }
 
-router.get("/new-leads", (_req, res, next) => handleStageFetch("NEW", res, next));
-router.get("/qualified", (_req, res, next) => handleStageFetch("QUALIFIED", res, next));
-router.get("/not-qualified", (_req, res, next) => handleStageFetch("NOT_QUALIFIED", res, next));
-router.get("/floor-plan-updated", (_req, res, next) => handleStageFetch("FLOOR_PLAN_UPDATED", res, next));
-router.get("/boq-shared", (_req, res, next) => handleStageFetch("BOQ_SHARED", res, next));
-router.get("/negotiation", (_req, res, next) => handleStageFetch("NEGOTIATION", res, next));
-router.get("/won", (_req, res, next) => handleStageFetch("WON", res, next));
-router.get("/lost", (_req, res, next) => handleStageFetch("LOST", res, next));
+router.get("/new-leads", (req, res, next) => handleStageFetch(req, "NEW", res, next));
+router.get("/qualified", (req, res, next) => handleStageFetch(req, "QUALIFIED", res, next));
+router.get("/not-qualified", (req, res, next) => handleStageFetch(req, "NOT_QUALIFIED", res, next));
+router.get("/floor-plan-updated", (req, res, next) => handleStageFetch(req, "FLOOR_PLAN_UPDATED", res, next));
+router.get("/boq-shared", (req, res, next) => handleStageFetch(req, "BOQ_SHARED", res, next));
+router.get("/negotiation", (req, res, next) => handleStageFetch(req, "NEGOTIATION", res, next));
+router.get("/won", (req, res, next) => handleStageFetch(req, "WON", res, next));
+router.get("/lost", (req, res, next) => handleStageFetch(req, "LOST", res, next));
 
 router.get("/leads/stage/:stage", async (req, res, next) => {
   const stage = String(req.params.stage || "").toUpperCase();
-  return handleStageFetch(stage, res, next);
+  return handleStageFetch(req, stage, res, next);
 });
 
 // ── 3. Sales Funnel Reports ──────────────────────────────────────────────────
@@ -436,7 +443,7 @@ router.get("/leads/:id", async (req, res, next) => {
       },
     });
     if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
-    if (!isAdminOrSuperAdmin(req) && lead.assignedToId !== req.user.employee?.id) {
+    if (!isSuperAdminUser(req) && lead.assignedToId !== req.user.employee?.id) {
       return res.status(403).json({ success: false, message: "You can only access leads assigned to you." });
     }
     const serialized = serializeLead(lead);
@@ -555,6 +562,9 @@ router.put("/leads/:id", async (req, res, next) => {
   try {
     const existing = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
     if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!isSuperAdminUser(req) && existing.assignedToId !== req.user.employee?.id) {
+      return res.status(403).json({ success: false, message: "You can only update leads assigned to you." });
+    }
 
     const data = {};
     if (req.body.name !== undefined || req.body.fullName !== undefined) {
@@ -621,7 +631,7 @@ router.put("/leads/:id", async (req, res, next) => {
     if (req.body.finalValue !== undefined) {
       data.finalValue = parseMoney(req.body.finalValue);
     }
-    if (req.body.assignedToId !== undefined) {
+    if (req.body.assignedToId !== undefined && isSuperAdminUser(req)) {
       data.assignedToId = req.body.assignedToId ? String(req.body.assignedToId).trim() : null;
     }
 
@@ -664,6 +674,9 @@ router.patch("/leads/:id/status", async (req, res, next) => {
       include: { customer: true },
     });
     if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!isSuperAdminUser(req) && existing.assignedToId !== req.user.employee?.id) {
+      return res.status(403).json({ success: false, message: "You can only update status for leads assigned to you." });
+    }
 
     const actor = req.user?.name || req.user?.email || "Admin";
     const updated = await prisma.$transaction(async (tx) => {
@@ -728,14 +741,11 @@ router.patch("/leads/:id/status", async (req, res, next) => {
   }
 });
 
-// ── 8b. Assign / Unassign Lead to Employee ───────────────────────────────────
-router.patch("/leads/:id/assign", async (req, res, next) => {
+// ── 8b. Assign / Unassign Lead to Employee (Super Admin Only) ────────────────
+router.patch("/leads/:id/assign", requireRoles("SUPER_ADMIN"), async (req, res, next) => {
   try {
     const existing = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
     if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
-    if (!isAdminOrSuperAdmin(req) && existing.assignedToId !== req.user.employee?.id) {
-      return res.status(403).json({ success: false, message: "You can only assign leads assigned to you." });
-    }
 
     const assignedToId = req.body.assignedToId ? String(req.body.assignedToId).trim() : null;
     if (assignedToId) {
@@ -765,6 +775,27 @@ router.patch("/leads/:id/assign", async (req, res, next) => {
       entityType: "Lead",
       entityId: existing.id,
     });
+
+    try {
+      const dashboardRouter = require("./dashboardRoutes");
+      if (typeof dashboardRouter.invalidateDashboardCache === "function") {
+        dashboardRouter.invalidateDashboardCache();
+      }
+    } catch {
+      // ignore
+    }
+
+    const io = req.app.get("io");
+    if (io) {
+      io.emit("lead_assigned", {
+        leadId: existing.id,
+        previousAssignedToId: existing.assignedToId || null,
+        assignedToId,
+      });
+      io.emit("sales_funnel_updated", { leadId: existing.id });
+      io.emit("dashboard_updated", { type: "lead_assigned", leadId: existing.id });
+    }
+
     const serialized = serializeLead(updated);
     res.json({ success: true, data: serialized, lead: serialized });
   } catch (err) {
@@ -777,6 +808,9 @@ router.post("/leads/:id/floor-plan", floorPlanUpload.single("file"), async (req,
   try {
     const existing = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
     if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!canAccessLead(req, existing)) {
+      return res.status(403).json({ success: false, message: "You can only upload floor plans for leads assigned to you." });
+    }
     if (!req.file) return res.status(400).json({ success: false, message: "Floor plan file (PDF, JPG, JPEG, PNG) is required." });
 
     const fileUrl = persistUploadedFile(req.file, `/uploads/sales-funnel/${req.file.filename}`);
@@ -819,6 +853,9 @@ router.post("/leads/:id/presentation", presentationUpload.single("file"), async 
   try {
     const existing = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
     if (!existing) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!canAccessLead(req, existing)) {
+      return res.status(403).json({ success: false, message: "You can only update presentations for leads assigned to you." });
+    }
 
     const fileUrl = req.file
       ? persistUploadedFile(req.file, `/uploads/sales-funnel/${req.file.filename}`)
@@ -851,6 +888,9 @@ router.post("/leads/:id/share-boq", async (req, res, next) => {
       include: { quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } } },
     });
     if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!canAccessLead(req, lead)) {
+      return res.status(403).json({ success: false, message: "You can only share BOQs for leads assigned to you." });
+    }
 
     const boq = lead.quotations[0];
     let emailSent = false;
@@ -886,6 +926,9 @@ router.post("/leads/:id/share-presentation", async (req, res, next) => {
   try {
     const lead = await prisma.lead.findFirst({ where: { id: req.params.id, deletedAt: null } });
     if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!canAccessLead(req, lead)) {
+      return res.status(403).json({ success: false, message: "You can only share presentations for leads assigned to you." });
+    }
 
     let emailSent = false;
     if (lead.email && process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
@@ -931,6 +974,9 @@ router.post("/leads/:id/move-to-dip", async (req, res, next) => {
       include: { customer: true },
     });
     if (!lead) return res.status(404).json({ success: false, message: "Lead not found." });
+    if (!canAccessLead(req, lead)) {
+      return res.status(403).json({ success: false, message: "You can only move leads assigned to you." });
+    }
 
     const actor = req.user?.name || req.user?.email || "Admin";
     const result = await prisma.$transaction(async (tx) => {

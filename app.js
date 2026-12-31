@@ -127,13 +127,13 @@ app.use("/api/sales-funnel", require("./src/routes/prisma/salesFunnelRoutes"));
 app.use("/api/dip", require("./src/routes/prisma/dipRoutes"));
 app.use("/api/offer-letters", require("./src/routes/prisma/offerLetterRoutes"));
 app.use("/api/webhooks/meta", require("./src/routes/prisma/metaWebhookRoutes"));
+app.use("/api", require("./src/routes/prisma/dashboardRoutes"));
 app.use("/api", require("./src/routes/prisma/adminRoutes"));
 app.use("/api/crm", require("./src/routes/prisma/crmRoutes"));
 app.use("/api", require("./src/routes/prisma/hrRoutes"));
 app.use("/api", require("./src/routes/prisma/crmRoutes"));
 app.use("/api", require("./src/routes/prisma/projectRoutes"));
 app.use("/api", require("./src/routes/prisma/financeRoutes"));
-app.use("/api", require("./src/routes/prisma/dashboardRoutes"));
 
 // ── 404 handler ──────────────────────────────────────────────────────────────
 app.use((req, res) => {
