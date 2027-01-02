@@ -24,11 +24,33 @@ function serializeQuotation(q) {
   const discountAmount = Number(q.discountAmount || 0);
   const taxAmount = Number(q.taxAmount || 0);
   const grandTotal = Number(q.grandTotal || 0);
+  const clientName = q.customer?.fullName || q.lead?.name || "";
+  const clientPhone = q.customer?.phone || q.lead?.phone || "";
+  const clientEmail = q.customer?.email || q.lead?.email || "";
+  const clientAddress = q.customer?.address || q.lead?.location || "";
+  const client =
+    clientName || clientPhone || clientEmail || clientAddress
+      ? {
+          name: clientName,
+          phone: clientPhone && clientPhone !== "—" ? clientPhone : "",
+          email: clientEmail,
+          address: clientAddress,
+        }
+      : undefined;
+  const createdHistory = Array.isArray(q.history)
+    ? q.history.find((h) => String(h.action || "").toUpperCase() === "CREATED") || q.history[0]
+    : null;
+  const designerName = createdHistory?.changedBy || q.lead?.assignedTo?.fullName || "";
   return {
     ...q,
     _id: q.id,
     quotationNumber: q.quoteNumber,
     projectTitle: q.title,
+    client,
+    customerName: clientName,
+    customerPhone: client?.phone || "",
+    designerName,
+    createdBy: designerName ? { name: designerName } : undefined,
     subtotal,
     discountAmount,
     taxAmount,
@@ -137,7 +159,12 @@ router.get("/quotations", async (req, res, next) => {
         skip,
         take,
         orderBy: { createdAt: "desc" },
-        include: { items: true, history: { orderBy: { createdAt: "desc" }, take: 5 }, customer: true },
+        include: {
+          items: true,
+          history: { orderBy: { createdAt: "desc" }, take: 5 },
+          customer: true,
+          lead: { include: { assignedTo: { select: { fullName: true } } } },
+        },
       }),
       prisma.quotation.count({ where }),
     ]);
@@ -162,53 +189,159 @@ router.get("/quotations/:id", async (req, res, next) => {
   }
 });
 
+async function resolveUniqueQuoteNumber(preferredNumber) {
+  const candidate = String(preferredNumber || "").trim();
+  if (candidate) {
+    const existing = await prisma.quotation.findUnique({
+      where: { quoteNumber: candidate },
+      select: { id: true },
+    });
+    if (!existing) return candidate;
+  }
+
+  const yr = new Date().getFullYear();
+  const prefix = `ARU/Q/${yr}/`;
+  const existingRows = await prisma.quotation.findMany({
+    where: { quoteNumber: { startsWith: prefix } },
+    select: { quoteNumber: true },
+  });
+  let maxSeq = 0;
+  for (const row of existingRows) {
+    const n = parseInt(String(row.quoteNumber || "").slice(prefix.length), 10);
+    if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
+  }
+  const totalCount = await prisma.quotation.count();
+  let nextSeq = Math.max(maxSeq, totalCount) + 1;
+
+  while (true) {
+    const nextNum = `${prefix}${String(nextSeq).padStart(4, "0")}`;
+    const clash = await prisma.quotation.findUnique({
+      where: { quoteNumber: nextNum },
+      select: { id: true },
+    });
+    if (!clash) return nextNum;
+    nextSeq += 1;
+  }
+}
+
+function mapQuotationItems(rawItems) {
+  const lineItems = Array.isArray(rawItems) ? rawItems : [];
+  return lineItems.map((it) => {
+    const qty = Number(it.quantity ?? 1) || 1;
+    const unitPrice = Number(it.unitPrice ?? it.rate ?? 0) || 0;
+    const gstPercent = Number(it.gstPercent ?? 18) || 18;
+    const lineTotal = Number(it.lineTotal ?? it.amount ?? qty * unitPrice) || 0;
+    const specSummary = it.specifications
+      ? [it.specifications.carcass, it.specifications.shutter, it.specifications.finish].filter(Boolean).join(" | ")
+      : "";
+    return {
+      itemName: String(it.itemName || it.name || it.room || "Interior Item").slice(0, 160),
+      description: [it.description, specSummary, it.remarks].filter(Boolean).join(" — ") || null,
+      quantity: qty,
+      unitPrice,
+      gstPercent,
+      lineTotal,
+    };
+  });
+}
+
+function computeQuotationPricing(body, mappedItems) {
+  const pricing = body.pricing || {};
+  const itemsSum = mappedItems.reduce((sum, it) => sum + Number(it.lineTotal || 0), 0);
+  const subtotal = Number(body.subtotal ?? pricing.subtotal ?? itemsSum) || itemsSum;
+  const discountAmount = Number(body.discountAmount ?? pricing.discountAmount ?? 0) || 0;
+  const taxAmount = Number(body.taxAmount ?? pricing.gstAmount ?? pricing.taxAmount ?? 0) || 0;
+  const grandTotal =
+    Number(body.grandTotal ?? pricing.grandTotal ?? Math.max(0, subtotal - discountAmount + taxAmount)) || 0;
+  return { subtotal, discountAmount, taxAmount, grandTotal };
+}
+
+async function resolveQuotationCustomerId(body, currentCustomerId = null) {
+  let resolvedCustomerId = body.customerId || body.clientId || currentCustomerId || null;
+  const rawClient = body.client && typeof body.client === "object" ? body.client : {};
+  const incomingClientName = String(rawClient.name || body.customerName || "").trim();
+  const incomingClientPhone = String(rawClient.phone || body.customerPhone || "").trim();
+  const incomingClientEmail = String(rawClient.email || body.customerEmail || "").trim();
+  const incomingClientAddress = String(rawClient.address || body.siteLocation || "").trim();
+
+  if (!resolvedCustomerId && body.leadId) {
+    const existingLeadCustomer = await prisma.customer.findUnique({
+      where: { leadId: body.leadId },
+      select: { id: true },
+    });
+    if (existingLeadCustomer) {
+      resolvedCustomerId = existingLeadCustomer.id;
+    }
+  }
+
+  if (resolvedCustomerId && incomingClientName) {
+    await prisma.customer.update({
+      where: { id: resolvedCustomerId },
+      data: {
+        fullName: incomingClientName.slice(0, 120),
+        ...(incomingClientPhone ? { phone: incomingClientPhone.slice(0, 30) } : {}),
+        ...(incomingClientEmail ? { email: incomingClientEmail.slice(0, 150) } : {}),
+        ...(incomingClientAddress ? { address: incomingClientAddress } : {}),
+      },
+    });
+  } else if (!resolvedCustomerId && incomingClientName) {
+    const newCustomer = await prisma.customer.create({
+      data: {
+        fullName: incomingClientName.slice(0, 120),
+        phone: (incomingClientPhone || "—").slice(0, 30),
+        email: incomingClientEmail ? incomingClientEmail.slice(0, 150) : null,
+        address: incomingClientAddress || null,
+        leadId: body.leadId || null,
+      },
+      select: { id: true },
+    });
+    resolvedCustomerId = newCustomer.id;
+  }
+
+  return resolvedCustomerId;
+}
+
 router.post("/quotations", async (req, res, next) => {
   try {
-    const count = await prisma.quotation.count();
-    const quoteNumber = req.body.quoteNumber || req.body.quotationNumber || `QT-${String(count + 1).padStart(4, "0")}`;
-    const lineItems = Array.isArray(req.body.items) ? req.body.items : [];
+    const preferredQuoteNumber = req.body.quoteNumber || req.body.quotationNumber || "";
+    const mappedItems = mapQuotationItems(req.body.items);
+    const { subtotal, discountAmount, taxAmount, grandTotal } = computeQuotationPricing(req.body, mappedItems);
+    const resolvedCustomerId = await resolveQuotationCustomerId(req.body);
 
-    const mappedItems = lineItems.map((it) => {
-      const qty = Number(it.quantity ?? 1) || 1;
-      const unitPrice = Number(it.unitPrice ?? it.rate ?? 0) || 0;
-      const gstPercent = Number(it.gstPercent ?? 18) || 18;
-      const lineTotal = Number(it.lineTotal ?? it.amount ?? qty * unitPrice) || 0;
-      const specSummary = it.specifications
-        ? [it.specifications.carcass, it.specifications.shutter, it.specifications.finish].filter(Boolean).join(" | ")
-        : "";
-      return {
-        itemName: String(it.itemName || it.name || it.room || "Interior Item").slice(0, 160),
-        description: [it.description, specSummary, it.remarks].filter(Boolean).join(" — ") || null,
-        quantity: qty,
-        unitPrice,
-        gstPercent,
-        lineTotal,
-      };
-    });
-
-    const pricing = req.body.pricing || {};
-    const itemsSum = mappedItems.reduce((sum, it) => sum + Number(it.lineTotal || 0), 0);
-    const subtotal = Number(req.body.subtotal ?? pricing.subtotal ?? itemsSum) || itemsSum;
-    const discountAmount = Number(req.body.discountAmount ?? pricing.discountAmount ?? 0) || 0;
-    const taxAmount = Number(req.body.taxAmount ?? pricing.gstAmount ?? pricing.taxAmount ?? 0) || 0;
-    const grandTotal = Number(req.body.grandTotal ?? pricing.grandTotal ?? Math.max(0, subtotal - discountAmount + taxAmount)) || 0;
-
-    const created = await prisma.quotation.create({
-      data: {
-        quoteNumber,
-        leadId: req.body.leadId || null,
-        customerId: req.body.customerId || req.body.clientId || null,
-        title: (req.body.title || req.body.projectTitle || "Interior Quotation").trim(),
-        subtotal,
-        discountAmount,
-        taxAmount,
-        grandTotal,
-        validUntil: req.body.validUntil ? new Date(req.body.validUntil) : null,
-        items: mappedItems.length > 0 ? { create: mappedItems } : undefined,
-        history: { create: { action: "CREATED", changedBy: req.user.name || req.user.email || "Admin", notes: "Quotation generated" } },
-      },
-      include: { items: true, history: true, customer: true },
-    });
+    let quoteNumber = await resolveUniqueQuoteNumber(preferredQuoteNumber);
+    let created = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        created = await prisma.quotation.create({
+          data: {
+            quoteNumber,
+            leadId: req.body.leadId || null,
+            customerId: resolvedCustomerId,
+            title: (req.body.title || req.body.projectTitle || "Interior Quotation").trim(),
+            subtotal,
+            discountAmount,
+            taxAmount,
+            grandTotal,
+            validUntil: req.body.validUntil ? new Date(req.body.validUntil) : null,
+            items: mappedItems.length > 0 ? { create: mappedItems } : undefined,
+            history: { create: { action: "CREATED", changedBy: req.user.name || req.user.email || "Admin", notes: "Quotation generated" } },
+          },
+          include: {
+            items: true,
+            history: true,
+            customer: true,
+            lead: { include: { assignedTo: { select: { fullName: true } } } },
+          },
+        });
+        break;
+      } catch (err) {
+        if (err?.code === "P2002" && attempt < 2) {
+          quoteNumber = await resolveUniqueQuoteNumber("");
+          continue;
+        }
+        throw err;
+      }
+    }
 
     if (req.body.leadId) {
       const targetLead = await prisma.lead.findFirst({ where: { id: req.body.leadId, deletedAt: null } });
@@ -232,6 +365,57 @@ router.post("/quotations", async (req, res, next) => {
 
     const serialized = serializeQuotation(created);
     res.status(201).json({ success: true, data: serialized, quotation: serialized });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put("/quotations/:id", async (req, res, next) => {
+  try {
+    const existing = await prisma.quotation.findFirst({
+      where: { id: req.params.id, deletedAt: null },
+    });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: "Quotation not found" });
+    }
+
+    const mappedItems = mapQuotationItems(req.body.items);
+    const { subtotal, discountAmount, taxAmount, grandTotal } = computeQuotationPricing(req.body, mappedItems);
+    const resolvedCustomerId = await resolveQuotationCustomerId(req.body, existing.customerId);
+
+    const updated = await prisma.quotation.update({
+      where: { id: existing.id },
+      data: {
+        leadId: req.body.leadId !== undefined ? req.body.leadId || null : existing.leadId,
+        customerId: resolvedCustomerId,
+        title: (req.body.title || req.body.projectTitle || existing.title || "Interior Quotation").trim(),
+        subtotal,
+        discountAmount,
+        taxAmount,
+        grandTotal,
+        validUntil: req.body.validUntil ? new Date(req.body.validUntil) : existing.validUntil,
+        items: {
+          deleteMany: {},
+          ...(mappedItems.length > 0 ? { create: mappedItems } : {}),
+        },
+        history: {
+          create: {
+            action: "UPDATED",
+            changedBy: req.user?.name || req.user?.email || "Admin",
+            notes: "Quotation updated",
+          },
+        },
+      },
+      include: {
+        items: true,
+        history: true,
+        customer: true,
+        lead: { include: { assignedTo: { select: { fullName: true } } } },
+      },
+    });
+
+    const serialized = serializeQuotation(updated);
+    res.json({ success: true, data: serialized, quotation: serialized });
   } catch (err) {
     next(err);
   }
