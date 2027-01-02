@@ -208,6 +208,7 @@ model Employee {
   attendanceCorrections AttendanceCorrection[] @relation("CorrectionRequester")
   approvedCorrections   AttendanceCorrection[] @relation("CorrectionApprover")
   assignedLeads         Lead[]
+  leadAssignments       LeadAssignee[]
   offerLetters          OfferLetter[]
   leadActivities        LeadActivity[]
   customerActivities    CustomerActivity[]
@@ -317,6 +318,7 @@ model Lead {
   createdByName   String?            @map("created_by_name") @db.VarChar(120)
   source          LeadSource?        @relation(fields: [sourceId], references: [id], onDelete: SetNull)
   assignedTo      Employee?          @relation(fields: [assignedToId], references: [id], onDelete: SetNull)
+  assignees       LeadAssignee[]
   activities      LeadActivity[]
   remarksList     LeadRemark[]
   stageHistory    LeadStageHistory[]
@@ -335,6 +337,19 @@ model Lead {
   @@index([nextFollowUpAt])
   @@index([createdAt])
   @@map("leads")
+}
+
+model LeadAssignee {
+  id         String   @id @default(uuid()) @db.Uuid
+  leadId     String   @map("lead_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  lead       Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([leadId, employeeId])
+  @@index([employeeId])
+  @@map("lead_assignees")
 }
 
 model LeadRemark {
