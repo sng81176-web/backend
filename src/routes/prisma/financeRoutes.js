@@ -75,11 +75,14 @@ router.post("/quotations/config/options", (req, res) => {
 
 router.get("/quotations/summary", async (_req, res, next) => {
   try {
-    const quotations = await prisma.quotation.findMany({
+    const grouped = await prisma.quotation.groupBy({
+      by: ["status"],
       where: { deletedAt: null },
-      select: { status: true, grandTotal: true },
+      _count: { id: true },
+      _sum: { grandTotal: true },
     });
 
+    let totalQuotations = 0;
     let totalPipelineValue = 0;
     let approvedCount = 0;
     let approvedValue = 0;
@@ -87,27 +90,29 @@ router.get("/quotations/summary", async (_req, res, next) => {
     let sentCount = 0;
     let draftCount = 0;
 
-    for (const q of quotations) {
-      const val = Number(q.grandTotal || 0);
-      const st = String(q.status || "DRAFT").toUpperCase();
+    for (const row of grouped) {
+      const cnt = row._count?.id || 0;
+      const val = Number(row._sum?.grandTotal || 0);
+      const st = String(row.status || "DRAFT").toUpperCase();
+      totalQuotations += cnt;
       totalPipelineValue += val;
       if (st === "APPROVED") {
-        approvedCount += 1;
+        approvedCount += cnt;
         approvedValue += val;
       } else if (st === "CONVERTED") {
-        convertedCount += 1;
+        convertedCount += cnt;
         approvedValue += val;
       } else if (st === "SENT" || st === "PENDING") {
-        sentCount += 1;
+        sentCount += cnt;
       } else if (st === "DRAFT") {
-        draftCount += 1;
+        draftCount += cnt;
       }
     }
 
     res.json({
       success: true,
       summary: {
-        totalQuotations: quotations.length,
+        totalQuotations,
         totalPipelineValue,
         approvedCount,
         approvedValue,

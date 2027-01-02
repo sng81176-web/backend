@@ -336,9 +336,11 @@ router.get("/leads", async (req, res, next) => {
         : {}),
     };
 
+    const takeLimit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 500);
     const [leads, grouped, followUpCount] = await Promise.all([
       prisma.lead.findMany({
         where,
+        take: takeLimit,
         orderBy: followUpOnly ? { nextFollowUpAt: "asc" } : { createdAt: "desc" },
         include: {
           source: true,
@@ -346,7 +348,7 @@ router.get("/leads", async (req, res, next) => {
           assignedTo: { select: ASSIGNED_TO_SELECT },
           assignees: { include: { employee: { select: ASSIGNED_TO_SELECT } } },
           quotations: { where: { deletedAt: null }, orderBy: { createdAt: "desc" } },
-          stageHistory: { orderBy: { createdAt: "desc" }, take: 30 },
+          stageHistory: { orderBy: { createdAt: "desc" }, take: 10 },
         },
       }),
       prisma.lead.groupBy({

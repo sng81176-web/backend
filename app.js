@@ -1,6 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
+const zlib = require("zlib");
 const path = require("path");
 const { errorHandler } = require("./src/middleware/errorHandler");
 const { generalLimiter } = require("./src/middleware/rateLimiter");
@@ -32,7 +33,7 @@ const corsOptions = {
     if (ALLOWED_ORIGINS.includes(origin) || VERCEL_PREVIEW_REGEX.test(origin)) {
       callback(null, true);
     } else {
-      console.warn(`⚠️ CORS blocked origin: ${origin}`);
+      console.warn(` CORS blocked origin: ${origin}`);
       callback(new Error("Not allowed by CORS"));
     }
   },
@@ -74,6 +75,29 @@ app.use(
     crossOriginResourcePolicy: { policy: "cross-origin" },
   }),
 );
+
+// ── Lightweight Gzip Compression for JSON responses > 1KB ─────────────────────
+app.use((req, res, next) => {
+  const acceptEnc = String(req.headers["accept-encoding"] || "");
+  if (!acceptEnc.includes("gzip")) return next();
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    try {
+      const jsonStr = JSON.stringify(body);
+      if (jsonStr && jsonStr.length > 1024 && !res.headersSent) {
+        const gz = zlib.gzipSync(jsonStr);
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Vary", "Accept-Encoding");
+        return res.send(gz);
+      }
+    } catch {
+      // Fallback to uncompressed json
+    }
+    return origJson(body);
+  };
+  next();
+});
 
 // ── Static uploaded files (selfies, documents) & public assets ────────────────
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
